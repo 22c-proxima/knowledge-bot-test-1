@@ -1,0 +1,4 @@
+# Local knowledge corpora and evaluation data are not part of the source code.
+*
+!.gitignore
+!README.md

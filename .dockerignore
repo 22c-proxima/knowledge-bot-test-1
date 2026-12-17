@@ -1,0 +1,12 @@
+# Send only build inputs. Never include credentials, Freehand state or local corpora.
+**
+!Dockerfile
+!README.md
+!LICENSE
+!pyproject.toml
+!uv.lock
+!src/
+!src/**
+# Bytecode is generated during the image build.
+**/__pycache__/
+**/*.py[cod]

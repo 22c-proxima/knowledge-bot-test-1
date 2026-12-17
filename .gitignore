@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+
+# Machine-local runtime configuration; keep config.example.yaml in Git.
+/config.yaml
+
+# Root development/build artifacts.
+/.venv/
+/.pytest_cache/
+/.mypy_cache/
+/.ruff_cache/
+/dist/
+/build/
+/*.egg-info/

@@ -1,0 +1,32 @@
+{
+  "name": "KNOWLEGDE BOT TEST 1",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu26.04",
+  "features": {
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "latest",
+      "optimize": true
+    },
+    "ghcr.io/devcontainers/features/node:2": {},
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {},
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "configureZshAsDefaultShell": true
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.makefile-tools",
+        "MS-CEINTL.vscode-language-pack-ru"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/local/python/current/bin/python"
+      }
+    }
+  },
+  "remoteUser": "vscode",
+  "remoteEnv": {
+    "GIT_PAGER": "cat",
+    "PAGER": "cat"
+  },
+  "postCreateCommand": "bash .devcontainer/post_create.sh"
+}

@@ -1,0 +1,199 @@
+# ==============================================================================
+# Knowledge-Bot Runtime Configuration Example (Contract v1.0)
+# ==============================================================================
+# Copy this file to `config.yaml` and customize for your environment.
+# NEVER put secrets (API keys, bot tokens, DB passwords, Google credentials)
+# in this file — inject all secrets exclusively via `.env` / environment vars.
+
+runtime:
+  log_level: INFO                        # DEBUG | INFO | WARNING | ERROR
+  json_logs: true                        # true = structured JSON logs, false = human-readable text
+
+# ------------------------------------------------------------------------------
+# Role-based LLM & Embeddings Routing
+# ------------------------------------------------------------------------------
+# Default profile uses free OpenRouter Nemotron models for chat and embeddings.
+# To switch to local self-hosted Ollama (`docker compose --profile local-llm up`),
+# uncomment the Ollama configuration block below and comment out the Cloud block.
+#
+# NOTE: Changing `embedding.model` or `embedding.dimensions` automatically maps
+# to a distinct Qdrant collection (`kb_{slug}_d{dimensions}`) so incompatible
+# vector spaces are never mixed.
+llm:
+  # --- Option 1: OpenRouter free chat + embedding models (default) ---
+  embedding:
+    provider: openai_compatible
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "EMBEDDING_API_KEY"
+    model: "nvidia/nemotron-3.5-embed-1b:free"
+    dimensions: 2048
+    send_dimensions_param: false         # Opt-in: true only for OpenAI Matryoshka truncation (keep false for Ollama)
+    timeout_s: 30
+    max_retries: 3
+  triage:
+    provider: openai_compatible
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "TRIAGE_API_KEY"
+    model: "nvidia/nemotron-3.5-super-vl:free"
+    num_ctx: null
+    temperature: 0.0
+    timeout_s: 120
+    max_retries: 2
+  answer:
+    provider: openai_compatible
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "ANSWER_API_KEY"
+    model: "nvidia/nemotron-3.5-super-vl:free"
+    num_ctx: null
+    temperature: 0.1
+    timeout_s: 120
+    max_retries: 2
+  reranker: null
+  # Optional external reranker endpoint (set retrieval.reranker_enabled: true):
+  # reranker:
+  #   provider: openai_compatible
+  #   base_url: "https://api.jina.ai/v1"
+  #   api_key_env: "RERANKER_API_KEY"
+  #   model: "jina-reranker-v2-base-multilingual"
+  #   timeout_s: 20
+  #   max_retries: 2
+
+  # --- Option 2: Self-hosted Local Ollama (`--profile local-llm`) ---
+  # Pull models first:
+  #   docker compose --profile local-llm exec ollama ollama pull bge-m3
+  #   docker compose --profile local-llm exec ollama ollama pull qwen3:8b
+  #   docker compose --profile local-llm exec ollama ollama pull qwen3:14b
+  #
+  # embedding:
+  #   provider: ollama
+  #   base_url: "http://ollama:11434/v1"
+  #   api_key_env: null
+  #   model: "bge-m3"
+  #   dimensions: 1024
+  #   send_dimensions_param: false
+  #   timeout_s: 60
+  #   max_retries: 3
+  # triage:
+  #   provider: ollama
+  #   base_url: "http://ollama:11434/v1"
+  #   api_key_env: null
+  #   model: "qwen3:8b"
+  #   num_ctx: 8192                      # Sent via extra_body={"options": {"num_ctx": 8192}}
+  #   temperature: 0.0
+  #   timeout_s: 90
+  #   max_retries: 3
+  # answer:
+  #   provider: ollama
+  #   base_url: "http://ollama:11434/v1"
+  #   api_key_env: null
+  #   model: "qwen3:14b"
+  #   num_ctx: 16384                     # Sent via extra_body={"options": {"num_ctx": 16384}}
+  #   temperature: 0.1
+  #   timeout_s: 120
+  #   max_retries: 3
+  # reranker: null
+
+# ------------------------------------------------------------------------------
+# Knowledge Sources (consumed ONLY by `syncer`)
+# ------------------------------------------------------------------------------
+sources:
+  poll_interval_seconds: 300
+  code_extensions:
+    - ".py"
+    - ".ts"
+    - ".tsx"
+    - ".js"
+    - ".go"
+    - ".rs"
+    - ".sql"
+    - ".yaml"
+    - ".yml"
+    - ".sh"
+    - ".dockerfile"
+  max_code_bytes: 65536
+  enabled:
+    # Local Markdown & Code directory (mounted into `syncer` at /data/knowledge)
+    - type: local_md
+      root_dir: "/data/knowledge"
+      base_url: null                     # Optional web viewer base URL, e.g. "https://docs.internal.example/blob/main"
+      ignore_patterns: null              # Optional glob list overriding DEFAULT_IGNORE_PATTERNS
+      max_markdown_bytes: 10485760       # 10 MiB default cap per Markdown file
+
+    # Google Drive — Option A: Service Account authentication
+    # Share the target Google Drive folder(s) with the service account email.
+    # Point GOOGLE_SERVICE_ACCOUNT_JSON to a mounted file path (e.g. /run/secrets/gdrive/sa.json)
+    # OR pass the JSON payload inline via env var.
+    # - type: gdrive
+    #   auth_mode: "service_account"
+    #   credentials_env: "GOOGLE_SERVICE_ACCOUNT_JSON"
+    #   root_folder_ids:
+    #     - "1AbCdEfGhIjKlMnOpQrStUvWxYz"
+    #   include_shared_drives: true
+    #   export_gdocs_as: "text/markdown" # Native Google Docs Markdown export ("text/html" fallback supported)
+
+    # Google Drive — Option B: OAuth2 Authorized User token
+    # Use when Google Workspace policy forbids Service Account keys.
+    # Token JSON must include: client_id, client_secret, refresh_token (type: "authorized_user").
+    # - type: gdrive
+    #   auth_mode: "oauth2"
+    #   credentials_env: "GOOGLE_OAUTH2_TOKEN_JSON"
+    #   root_folder_ids:
+    #     - "1AbCdEfGhIjKlMnOpQrStUvWxYz"
+    #   include_shared_drives: true
+    #   export_gdocs_as: "text/markdown"
+
+# ------------------------------------------------------------------------------
+# Indexer Worker & Parent-Child Chunking (`indexer`)
+# ------------------------------------------------------------------------------
+indexer:
+  worker_concurrency: 2
+  poll_interval_seconds: 2
+  lease_timeout_seconds: 600
+  embed_batch_size: 64                   # Lower to 16-32 for constrained local Ollama GPUs
+  qdrant_batch_size: 64
+  strip_base64_images: true
+  summarize_code_files: true
+  chunking:
+    parent_target_tokens: 1000
+    parent_max_tokens: 1600
+    child_target_tokens: 320
+    child_max_tokens: 450
+    child_overlap_tokens: 40
+
+# ------------------------------------------------------------------------------
+# Hybrid Search & Parent Expansion (`tg-bot`)
+# ------------------------------------------------------------------------------
+retrieval:
+  dense_top_k: 20
+  sparse_top_k: 20
+  fusion: "rrf"
+  final_top_n: 5
+  min_retrieval_score: 0.35              # Absolute direct/passive gate: dense Cosine or reranker score, NEVER raw RRF
+  reranker_enabled: false
+  decompose_questions: true             # Plan separate searches for compound questions after the relevance gate
+  max_subqueries: 4                     # Bounded query planning; never lowers the retrieval/triage thresholds
+
+# ------------------------------------------------------------------------------
+# Telegram Bot & 5-Minute Passive Watcher (`tg-bot`)
+# ------------------------------------------------------------------------------
+telegram:
+  allowed_chat_ids: []                   # Empty = reject ALL chats, including DMs (fail-closed!)
+  shadow_mode: true                      # Safe rollout default: log passive answers to audit_log without posting
+  shadow_mode_affects_fast_path: false   # Direct @mention / reply to bot still answers during shadow rollout
+  shadow_chat_id: null                   # Optional admin chat ID for Shadow Mode previews (env: TELEGRAM_SHADOW_CHAT_ID)
+  debounce_seconds: 15
+  passive_delay_seconds: 300             # 5 minutes human-first wait window
+  watcher_poll_seconds: 5
+  question_ttl_seconds: 900              # Expire unresolved questions after 15 minutes
+  snooze_seconds: 120                    # Extra wait when colleagues are actively discussing
+  max_snoozes: 1                         # Max DB-persisted snoozes per pending question
+  triage_min_confidence: 0.70
+  max_context_messages: 20
+  chat_history_retention_hours: 168      # 7 days sliding retention
+  max_answer_chars: 3500                 # Safely below Telegram's 4096-char limit
+  throttle:
+    per_chat_cooldown_seconds: 120
+    per_chat_max_per_hour: 10
+    per_user_cooldown_seconds: 60
+    fast_path_user_cooldown_seconds: 5   # Gentle per-user anti-flood for Fast Path (0 disables)
+    fast_path_bypasses_throttle: true

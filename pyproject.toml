@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "knowledge-bot"
+version = "0.1.0"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "Telegram Knowledge Base RAG bot with decoupled syncer, indexer, and passive watcher services."
+requires-python = ">=3.15"
+dependencies = [
+    "pydantic>=2.14.0",
+    "pydantic-settings>=2.8.0",
+    "pyyaml>=6.0.2",
+    "psycopg[binary,pool]>=3.2.0",
+]
+
+[project.optional-dependencies]
+syncer = [
+    "google-api-python-client>=2.160.0",
+    "google-auth>=2.38.0",
+    "google-auth-httplib2>=0.2.0",
+    "beautifulsoup4>=4.13.0",
+    "markdownify>=1.1.0",
+]
+indexer = [
+    "qdrant-client>=1.20.0",
+    "openai>=1.70.0",
+    "httpx>=0.28.0",
+]
+bot = [
+    "aiogram>=3.34.0",
+    "qdrant-client>=1.20.0",
+    "openai>=1.70.0",
+    "httpx>=0.28.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.11.0",
+    "mypy>=1.15.0",
+    "types-PyYAML>=6.0.12",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/shared",
+    "src/syncer",
+    "src/indexer",
+    "src/tg_bot",
+]
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+target-version = "py315"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
+mypy_path = "src"
+packages = ["shared", "syncer", "indexer", "tg_bot"]
+
+[[tool.mypy.overrides]]
+module = ["googleapiclient.*", "markdownify.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["src"]

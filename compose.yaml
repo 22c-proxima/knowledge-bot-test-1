@@ -1,0 +1,201 @@
+name: knowledge-bot
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-knowledge_bot}
+      POSTGRES_USER: ${POSTGRES_USER:-kb_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_SYNCER_PASSWORD: ${POSTGRES_SYNCER_PASSWORD:?POSTGRES_SYNCER_PASSWORD is required}
+      POSTGRES_INDEXER_PASSWORD: ${POSTGRES_INDEXER_PASSWORD:?POSTGRES_INDEXER_PASSWORD is required}
+      POSTGRES_BOT_PASSWORD: ${POSTGRES_BOT_PASSWORD:?POSTGRES_BOT_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
+      - ./migrations/002_roles_and_grants.sh:/docker-entrypoint-initdb.d/002_roles_and_grants.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - kb_internal
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - kb_internal
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  syncer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: syncer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Strict secret isolation: NO Telegram token, NO LLM API keys, NO Qdrant access
+      CONFIG_PATH: /app/config.yaml
+      POSTGRES_DSN_SYNCER: ${POSTGRES_DSN_SYNCER:-postgresql://syncer_role:${POSTGRES_SYNCER_PASSWORD:?POSTGRES_SYNCER_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-knowledge_bot}}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${GOOGLE_SERVICE_ACCOUNT_JSON:-}
+      GOOGLE_OAUTH2_TOKEN_JSON: ${GOOGLE_OAUTH2_TOKEN_JSON:-}
+    volumes:
+      - ${CONFIG_FILE:-./config.yaml}:/app/config.yaml:ro
+      - ${LOCAL_KB_DIR:-./data/knowledge}:/data/knowledge:ro
+      - ${GDRIVE_SECRETS_DIR:-./secrets/gdrive}:/run/secrets/gdrive:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - kb_internal
+      - kb_egress
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+
+  indexer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: indexer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      # Strict secret isolation: NO Telegram token, NO Google Drive creds, NO local_md volume
+      CONFIG_PATH: /app/config.yaml
+      POSTGRES_DSN_INDEXER: ${POSTGRES_DSN_INDEXER:-postgresql://indexer_role:${POSTGRES_INDEXER_PASSWORD:?POSTGRES_INDEXER_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-knowledge_bot}}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      TRIAGE_API_KEY: ${TRIAGE_API_KEY:-}
+    volumes:
+      - ${CONFIG_FILE:-./config.yaml}:/app/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - kb_internal
+      - kb_egress
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  tg-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: tg-bot
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    environment:
+      # Strict secret isolation: NO Google Drive creds, NO local_md volume, read-only KB DB role
+      CONFIG_PATH: /app/config.yaml
+      POSTGRES_DSN_BOT: ${POSTGRES_DSN_BOT:-postgresql://bot_role:${POSTGRES_BOT_PASSWORD:?POSTGRES_BOT_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-knowledge_bot}}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN is required}
+      TELEGRAM_SHADOW_CHAT_ID: ${TELEGRAM_SHADOW_CHAT_ID:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      TRIAGE_API_KEY: ${TRIAGE_API_KEY:-}
+      ANSWER_API_KEY: ${ANSWER_API_KEY:-}
+      RERANKER_API_KEY: ${RERANKER_API_KEY:-}
+    volumes:
+      - ${CONFIG_FILE:-./config.yaml}:/app/config.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - kb_internal
+      - kb_egress
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles:
+      - local-llm
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks:
+      - kb_internal
+      - kb_egress
+    deploy:
+      resources:
+        limits:
+          memory: 16G
+        # Uncomment below for NVIDIA GPU passthrough:
+        # reservations:
+        #   devices:
+        #     - driver: nvidia
+        #       count: all
+        #       capabilities: [gpu]
+
+networks:
+  kb_internal:
+    internal: true
+  kb_egress: {}
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  ollama_data:
