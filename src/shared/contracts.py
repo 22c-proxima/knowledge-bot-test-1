@@ -72,6 +72,8 @@ class NormalizedDocument(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    source_id: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,47}$")
     source_type: SourceType
     external_id: str
     title: str
@@ -87,7 +89,9 @@ class NormalizedDocument(BaseModel):
 
     @property
     def doc_id(self) -> str:
-        return f"{self.source_type.value}:{self.external_id}"
+        if self.kb_id == self.source_id == "default":
+            return f"{self.source_type.value}:{self.external_id}"
+        return f"kb:{self.kb_id}:{self.source_type.value}:{self.source_id}:{self.external_id}"
 
 
 @runtime_checkable
@@ -96,6 +100,12 @@ class KnowledgeSource(Protocol):
 
     @property
     def source_type(self) -> SourceType: ...
+
+    @property
+    def kb_id(self) -> str: ...
+
+    @property
+    def source_id(self) -> str: ...
 
     def list_documents(self) -> AsyncIterator[NormalizedDocument]:
         """Yield all currently active documents from the source.
@@ -113,6 +123,8 @@ class SectionRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = "default"
+
     section_id: UUID
     doc_id: str
     doc_version: int
@@ -129,6 +141,9 @@ class ChunkPayload(BaseModel):
     """Child chunk payload stored in Qdrant."""
 
     model_config = ConfigDict(frozen=True)
+
+    kb_id: str = "default"
+    source_id: str = "default"
 
     doc_id: str
     doc_version: int
@@ -151,6 +166,8 @@ class IndexJob(BaseModel):
     """Typed mirror of a PostgreSQL `index_jobs` row shared by syncer and indexer."""
 
     model_config = ConfigDict(frozen=True)
+
+    kb_id: str = "default"
 
     job_id: int
     doc_id: str
@@ -191,6 +208,8 @@ class RetrievedContext(BaseModel):
     """Parent-expanded context unit passed to Answer/Triage prompts."""
 
     model_config = ConfigDict(frozen=True)
+
+    kb_id: str = "default"
 
     doc_id: str
     section_id: UUID
@@ -234,6 +253,8 @@ class PendingQuestion(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = "default"
+
     id: int
     chat_id: int
     thread_id: int = 0
@@ -268,8 +289,10 @@ class ModelEndpointConfig(BaseModel):
     )
     num_ctx: int | None = None  # Explicit context window sent via extra_body for Ollama
     temperature: float = 0.0
-    timeout_s: float = 60.0
-    max_retries: int = 3
+    timeout_s: float = Field(default=60.0, gt=0)
+    max_retries: int = Field(default=3, ge=0)
+    max_output_tokens: int | None = Field(default=None, ge=1)
+    structured_output_retries: int = Field(default=2, ge=0)
 
 
 class RoleModelConfig(BaseModel):
@@ -288,9 +311,13 @@ class RoleModelConfig(BaseModel):
             raise ValueError("embedding.dimensions must be a positive integer")
         return self
 
-    def qdrant_collection_name(self) -> str:
+    def qdrant_collection_name(self, kb_id: str | None = None) -> str:
         assert self.embedding.dimensions is not None
         slug = re.sub(r"[^a-z0-9]+", "_", self.embedding.model.lower()).strip("_")[:48]
+        if kb_id is not None:
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", kb_id):
+                raise ValueError("Invalid knowledge base ID")
+            return f"kb_{kb_id}_{slug}_d{self.embedding.dimensions}"
         return f"kb_{slug}_d{self.embedding.dimensions}"
 
 
@@ -299,6 +326,8 @@ class LocalMarkdownSourceConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    source_id: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,47}$")
     type: Literal["local_md"] = "local_md"
     root_dir: str
     base_url: str | None = None
@@ -311,12 +340,17 @@ class GDriveSourceConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    source_id: str = Field(default="default", pattern=r"^[a-z][a-z0-9_-]{0,47}$")
     type: Literal["gdrive"] = "gdrive"
     auth_mode: GDriveAuthMode = GDriveAuthMode.SERVICE_ACCOUNT
     credentials_env: str = "GOOGLE_SERVICE_ACCOUNT_JSON"  # File path OR inline JSON
     root_folder_ids: list[str] = Field(min_length=1)
     include_shared_drives: bool = True
     export_gdocs_as: Literal["text/markdown", "text/html"] = "text/markdown"
+    max_retries: int = Field(default=5, ge=0)
+    retry_base_delay_seconds: float = Field(default=1.0, gt=0)
+    max_markdown_bytes: int = Field(default=10485760, ge=1024)
 
 
 SourceConfig = Annotated[

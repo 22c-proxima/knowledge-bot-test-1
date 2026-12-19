@@ -7,6 +7,12 @@
 !uv.lock
 !src/
 !src/**
+!tests/
+!tests/**
+!scripts/
+!scripts/install.py
+!migrations/
+!migrations/**
 # Bytecode is generated during the image build.
 **/__pycache__/
 **/*.py[cod]

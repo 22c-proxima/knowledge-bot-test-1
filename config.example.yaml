@@ -5,6 +5,13 @@
 # NEVER put secrets (API keys, bot tokens, DB passwords, Google credentials)
 # in this file — inject all secrets exclusively via `.env` / environment vars.
 
+# Each source belongs to exactly one KB. IDs must remain stable after indexing.
+knowledge_bases:
+  - id: default
+    title: "Основная база знаний"
+  - id: serbia
+    title: "Сербия"                       # Empty until sources are explicitly assigned
+
 runtime:
   log_level: INFO                        # DEBUG | INFO | WARNING | ERROR
   json_logs: true                        # true = structured JSON logs, false = human-readable text
@@ -17,7 +24,7 @@ runtime:
 # uncomment the Ollama configuration block below and comment out the Cloud block.
 #
 # NOTE: Changing `embedding.model` or `embedding.dimensions` automatically maps
-# to a distinct Qdrant collection (`kb_{slug}_d{dimensions}`) so incompatible
+# to a distinct Qdrant collection (`kb_{kb_id}_{slug}_d{dimensions}`) so incompatible
 # vector spaces are never mixed.
 llm:
   # --- Option 1: OpenRouter free chat + embedding models (default) ---
@@ -39,6 +46,8 @@ llm:
     temperature: 0.0
     timeout_s: 120
     max_retries: 2
+    max_output_tokens: null             # Optional chat token cap; also bounds task-specific budgets
+    structured_output_retries: 2        # JSON repair retries, separate from HTTP/429 retries
   answer:
     provider: openai_compatible
     base_url: "https://openrouter.ai/api/v1"
@@ -48,6 +57,7 @@ llm:
     temperature: 0.1
     timeout_s: 120
     max_retries: 2
+    max_output_tokens: null             # Set a cap if needed; null preserves provider/default behavior
   reranker: null
   # Optional external reranker endpoint (set retrieval.reranker_enabled: true):
   # reranker:
@@ -114,6 +124,8 @@ sources:
   enabled:
     # Local Markdown & Code directory (mounted into `syncer` at /data/knowledge)
     - type: local_md
+      kb_id: default
+      source_id: default                 # Retains legacy IDs; use another ID for another root
       root_dir: "/data/knowledge"
       base_url: null                     # Optional web viewer base URL, e.g. "https://docs.internal.example/blob/main"
       ignore_patterns: null              # Optional glob list overriding DEFAULT_IGNORE_PATTERNS
@@ -129,6 +141,9 @@ sources:
     #   root_folder_ids:
     #     - "1AbCdEfGhIjKlMnOpQrStUvWxYz"
     #   include_shared_drives: true
+    #   max_retries: 5
+    #   retry_base_delay_seconds: 1
+    #   max_markdown_bytes: 10485760
     #   export_gdocs_as: "text/markdown" # Native Google Docs Markdown export ("text/html" fallback supported)
 
     # Google Drive — Option B: OAuth2 Authorized User token
@@ -140,6 +155,9 @@ sources:
     #   root_folder_ids:
     #     - "1AbCdEfGhIjKlMnOpQrStUvWxYz"
     #   include_shared_drives: true
+    #   max_retries: 5
+    #   retry_base_delay_seconds: 1
+    #   max_markdown_bytes: 10485760
     #   export_gdocs_as: "text/markdown"
 
 # ------------------------------------------------------------------------------
@@ -153,6 +171,8 @@ indexer:
   qdrant_batch_size: 64
   strip_base64_images: true
   summarize_code_files: true
+  summary_max_code_chars: 12000
+  summary_max_output_tokens: 400
   chunking:
     parent_target_tokens: 1000
     parent_max_tokens: 1600
@@ -172,18 +192,34 @@ retrieval:
   reranker_enabled: false
   decompose_questions: true             # Plan separate searches for compound questions after the relevance gate
   max_subqueries: 4                     # Bounded query planning; never lowers the retrieval/triage thresholds
+  max_context_tokens: 6000              # Approximate total parent context budget, not output tokens
+  history_message_max_chars: 500        # Per chat message in answer/triage/judge/planning prompts
+  rerank_document_max_chars: 2400
+  query_plan_max_tokens: 2048
+  query_plan_parse_retries: 1
 
 # ------------------------------------------------------------------------------
 # Telegram Bot & 5-Minute Passive Watcher (`tg-bot`)
 # ------------------------------------------------------------------------------
 telegram:
   allowed_chat_ids: []                   # Empty = reject ALL chats, including DMs (fail-closed!)
+  bindings: []                           # No binding = no retrieval, even for an allowlisted chat
+  # bindings:
+  #   - {chat_id: -1001234567890, thread_id: 60, kb_id: default}
+  #   - {chat_id: -1001234567890, thread_id: 70, kb_id: serbia}
+  #   - {chat_id: -1009876543210, kb_id: default} # Explicit whole-chat fallback; exact topics override
+  # thread_id: 0 binds only the main chat, NOT every topic. /kb shows the current binding.
   shadow_mode: true                      # Safe rollout default: log passive answers to audit_log without posting
   shadow_mode_affects_fast_path: false   # Direct @mention / reply to bot still answers during shadow rollout
   shadow_chat_id: null                   # Optional admin chat ID for Shadow Mode previews (env: TELEGRAM_SHADOW_CHAT_ID)
   debounce_seconds: 15
   passive_delay_seconds: 300             # 5 minutes human-first wait window
   watcher_poll_seconds: 5
+  watcher_batch_size: 10
+  judge_max_messages: 50
+  active_discussion_window_seconds: 60   # 0 disables this activity-window check (not the Judge)
+  min_message_chars: 8
+  history_prune_interval_seconds: 3600
   question_ttl_seconds: 900              # Expire unresolved questions after 15 minutes
   snooze_seconds: 120                    # Extra wait when colleagues are actively discussing
   max_snoozes: 1                         # Max DB-persisted snoozes per pending question

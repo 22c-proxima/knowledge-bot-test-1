@@ -335,8 +335,11 @@ class LLMClient:
             "messages": list(messages),
             "temperature": endpoint.temperature if temperature is None else temperature,
         }
-        if max_tokens is not None:
-            kwargs["max_tokens"] = max_tokens
+        token_limits = [
+            value for value in (max_tokens, endpoint.max_output_tokens) if value is not None
+        ]
+        if token_limits:
+            kwargs["max_tokens"] = min(token_limits)
 
         extra_body = self._extra_body(endpoint)
         if extra_body is not None:
@@ -420,12 +423,16 @@ class LLMClient:
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
-        max_parse_retries: int = 2,
+        max_parse_retries: int | None = None,
     ) -> LLMResult[T]:
         """Generate and validate a structured Pydantic output with resilient JSON recovery."""
         conversation = _inject_json_schema_instruction(messages, response_model)
         endpoint = self._endpoint_for(role)
         total_usage = LLMUsage(model=endpoint.model, provider=endpoint.provider)
+        if max_parse_retries is None:
+            max_parse_retries = endpoint.structured_output_retries
+        if max_parse_retries < 0:
+            raise ValueError("max_parse_retries must be non-negative")
 
         last_raw = ""
         last_error = ""
@@ -485,7 +492,7 @@ class LLMClient:
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
-        max_parse_retries: int = 2,
+        max_parse_retries: int | None = None,
     ) -> T:
         """Generate and validate a structured Pydantic model from the requested role."""
         result = await self.generate_structured_with_usage(

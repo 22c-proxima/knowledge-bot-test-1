@@ -8,6 +8,7 @@ Implements the Claim-Check queue contract in docs/contracts.md Section 3.2:
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -55,6 +56,9 @@ class DatabasePool:
         )
         self._is_open = False
 
+    def scoped(self, kb_id: str) -> ScopedDatabasePool:
+        return ScopedDatabasePool(self, kb_id)
+
     async def open(self, *, wait: bool = True, timeout: float = 30.0) -> None:
         if not self._is_open:
             await self._pool.open(wait=wait, timeout=timeout)
@@ -96,6 +100,68 @@ class DatabasePool:
             return False
 
 
+class ScopedDatabasePool(DatabasePool):
+    """Share a pool, but set transaction-local RLS context for every operation."""
+
+    def __init__(self, parent: DatabasePool, kb_id: str) -> None:
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", kb_id):
+            raise ValueError("Invalid knowledge base ID")
+        self.parent = parent.parent if isinstance(parent, ScopedDatabasePool) else parent
+        self.kb_id = kb_id
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
+        async with self.parent.connection() as conn, conn.transaction():
+            await conn.execute("SELECT set_config('app.kb_id', %s, true)", (self.kb_id,))
+            yield conn
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
+        async with self.connection() as conn:
+            yield conn
+
+
+async def require_knowledge_bases(pool: DatabasePool, kb_ids: list[str]) -> None:
+    async with pool.connection() as conn:
+        role = await (
+            await conn.execute(
+                """
+            SELECT rolsuper OR rolbypassrls OR EXISTS (
+                SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                AND relname = ANY(%s::text[])
+                AND relowner = (SELECT oid FROM pg_roles WHERE rolname=current_user)
+            ) AS bypass
+            FROM pg_roles WHERE rolname=current_user
+        """,
+                (
+                    [
+                        "source_documents",
+                        "doc_sections",
+                        "index_jobs",
+                        "chat_messages",
+                        "pending_questions",
+                        "throttle_state",
+                        "audit_log",
+                    ],
+                ),
+            )
+        ).fetchone()
+        if role is None or role["bypass"]:
+            raise RuntimeError(
+                "Application role must not own KB tables or bypass row-level security"
+            )
+        rows = await (
+            await conn.execute(
+                "SELECT kb_id FROM knowledge_bases WHERE enabled AND kb_id = ANY(%s::text[])",
+                (kb_ids,),
+            )
+        ).fetchall()
+    if {row["kb_id"] for row in rows} != set(kb_ids):
+        raise RuntimeError(
+            "Knowledge bases not registered; run make migrate before starting services"
+        )
+
+
 @asynccontextmanager
 async def _resolve_tx(
     target: DatabasePool | AsyncConnection[Any],
@@ -135,7 +201,7 @@ async def enqueue_job(
             run_after      = NOW(),
             updated_at     = NOW()
         RETURNING
-            job_id, doc_id, job_type, target_version, status,
+            job_id, doc_id, kb_id, job_type, target_version, status,
             attempts, max_attempts, run_after, locked_at, locked_by,
             last_error, created_at, updated_at
     """
@@ -173,7 +239,7 @@ async def claim_next_job(
         FROM candidate c
         WHERE j.job_id = c.job_id
         RETURNING
-            j.job_id, j.doc_id, j.job_type, j.target_version, j.status,
+            j.job_id, j.doc_id, j.kb_id, j.job_type, j.target_version, j.status,
             j.attempts, j.max_attempts, j.run_after, j.locked_at, j.locked_by,
             j.last_error, j.created_at, j.updated_at
     """

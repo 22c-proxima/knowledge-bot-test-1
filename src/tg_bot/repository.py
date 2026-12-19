@@ -50,6 +50,7 @@ class ParentSectionRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = "default"
     section_id: UUID
     doc_id: str
     doc_version: int
@@ -130,9 +131,11 @@ class BotRepository:
         self,
         pool: DatabasePool,
         *,
+        kb_id: str = "default",
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
-        self._pool = pool
+        self.kb_id = kb_id
+        self._pool = pool.scoped(kb_id)
         self._clock = clock
 
     # ------------------------------------------------------------------
@@ -155,6 +158,7 @@ class BotRepository:
         unique_ordered = list(dict.fromkeys(section_ids))
         sql = """
             SELECT
+                s.kb_id,
                 s.section_id,
                 s.doc_id,
                 s.doc_version,
@@ -428,7 +432,7 @@ class BotRepository:
                 snooze_count          = EXCLUDED.snooze_count,
                 updated_at            = EXCLUDED.updated_at
             RETURNING
-                id, chat_id, thread_id, trigger_message_id, merged_message_ids,
+                id, kb_id, chat_id, thread_id, trigger_message_id, merged_message_ids,
                 user_id, question_text, status, top_retrieval_score,
                 retrieved_section_ids, triage_confidence, triage_reason,
                 debounce_until, due_at, expires_at, snooze_count, bot_reply_message_id
@@ -492,7 +496,7 @@ class BotRepository:
                 updated_at    = %s
             WHERE id = %s
             RETURNING
-                id, chat_id, thread_id, trigger_message_id, merged_message_ids,
+                id, kb_id, chat_id, thread_id, trigger_message_id, merged_message_ids,
                 user_id, question_text, status, top_retrieval_score,
                 retrieved_section_ids, triage_confidence, triage_reason,
                 debounce_until, due_at, expires_at, snooze_count, bot_reply_message_id
@@ -538,7 +542,7 @@ class BotRepository:
         now = self._clock()
         sql = """
             SELECT
-                id, chat_id, thread_id, trigger_message_id, merged_message_ids,
+                id, kb_id, chat_id, thread_id, trigger_message_id, merged_message_ids,
                 user_id, question_text, status, top_retrieval_score,
                 retrieved_section_ids, triage_confidence, triage_reason,
                 debounce_until, due_at, expires_at, snooze_count, bot_reply_message_id
@@ -580,7 +584,8 @@ class BotRepository:
             FROM candidate c
             WHERE pq.id = c.id
             RETURNING
-                pq.id, pq.chat_id, pq.thread_id, pq.trigger_message_id, pq.merged_message_ids,
+                pq.id, pq.kb_id, pq.chat_id, pq.thread_id,
+                pq.trigger_message_id, pq.merged_message_ids,
                 pq.user_id, pq.question_text, pq.status, pq.top_retrieval_score,
                 pq.retrieved_section_ids, pq.triage_confidence, pq.triage_reason,
                 pq.debounce_until, pq.due_at, pq.expires_at, pq.snooze_count,
@@ -750,7 +755,7 @@ class BotRepository:
                 scope_key, last_reply_at, window_start_at, window_count, updated_at
             )
             VALUES (%s, %s, %s, 1, %s)
-            ON CONFLICT (scope_key)
+            ON CONFLICT (kb_id, scope_key)
             DO UPDATE SET
                 last_reply_at   = EXCLUDED.last_reply_at,
                 window_start_at = CASE

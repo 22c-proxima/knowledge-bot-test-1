@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from aiogram import Bot, Router
@@ -32,9 +32,7 @@ _DELETED_REPLY_PATTERNS: tuple[str, ...] = (
     "message to reply not found",
 )
 
-_NO_KB_MATCH_HTML = (
-    "В моей базе знаний нет подходящих сведений, чтобы ответить на этот вопрос."
-)
+_NO_KB_MATCH_HTML = "В моей базе знаний нет подходящих сведений, чтобы ответить на этот вопрос."
 
 
 def is_deleted_reply_error(exc: TelegramBadRequest) -> bool:
@@ -605,7 +603,12 @@ class BotHandlers:
         )
 
 
-def build_router(handlers: BotHandlers) -> Router:
+class MessageHandlers(Protocol):
+    async def handle_message(self, message: Message) -> None: ...
+    async def handle_edited_message(self, message: Message) -> None: ...
+
+
+def build_router(handlers: MessageHandlers) -> Router:
     """Create and wire an Aiogram `Router` bound to `BotHandlers`."""
     router = Router(name="tg_bot")
 

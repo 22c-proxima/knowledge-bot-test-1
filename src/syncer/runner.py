@@ -28,6 +28,8 @@ class SourceSyncStats:
     """Per-source-type counters for a single sync cycle."""
 
     source_type: SourceType
+    kb_id: str = "default"
+    source_id: str = "default"
     seen: int = 0
     inserted: int = 0
     updated: int = 0
@@ -42,7 +44,7 @@ class SourceSyncStats:
 class SyncCycleSummary:
     """Aggregated outcome of one full sync cycle across all enabled sources."""
 
-    by_source_type: dict[SourceType, SourceSyncStats]
+    by_source_type: dict[str, SourceSyncStats]
     duration_ms: int
 
     @property
@@ -103,27 +105,36 @@ class SyncerRunner:
     async def run_once(self) -> SyncCycleSummary:
         """Execute a single ingestion & deletion-reconciliation pass for all sources."""
         started = time.monotonic()
-        grouped: dict[SourceType, list[KnowledgeSource]] = defaultdict(list)
+        grouped: dict[tuple[str, SourceType, str], list[KnowledgeSource]] = defaultdict(list)
         for source in self._sources:
-            grouped[source.source_type].append(source)
+            grouped[(source.kb_id, source.source_type, source.source_id)].append(source)
 
         if not grouped:
             logger.warning("No knowledge sources are enabled in configuration")
 
-        results: dict[SourceType, SourceSyncStats] = {}
+        results: dict[str, SourceSyncStats] = {}
 
-        for source_type, type_sources in grouped.items():
-            stats = SourceSyncStats(source_type=source_type)
+        for (kb_id, source_type, source_id), type_sources in grouped.items():
+            repository = self._repository.for_kb(kb_id)
+            stats = SourceSyncStats(source_type=source_type, kb_id=kb_id, source_id=source_id)
             seen_doc_ids: set[str] = set()
             listing_failed = False
 
             for source in type_sources:
                 try:
                     async for doc in source.list_documents():
+                        if (doc.kb_id, doc.source_type, doc.source_id) != (
+                            kb_id,
+                            source_type,
+                            source_id,
+                        ):
+                            raise ValueError(
+                                "Source returned a document outside its declared scope"
+                            )
                         seen_doc_ids.add(doc.doc_id)
                         stats.seen += 1
                         try:
-                            outcome = await self._repository.upsert_document(doc)
+                            outcome = await repository.upsert_document(doc)
                         except Exception:
                             stats.errors += 1
                             logger.exception(
@@ -155,11 +166,12 @@ class SyncerRunner:
 
             # Reconcile deletions ONLY when every source of this `source_type` completed
             # listing cleanly so transient outages never wipe active documents.
-            if not listing_failed:
+            if not listing_failed and stats.errors == 0:
                 try:
-                    deleted = await self._repository.mark_deleted_missing(
+                    deleted = await repository.mark_deleted_missing(
                         source_type,
                         seen_doc_ids,
+                        source_id=source_id,
                     )
                     stats.deleted = len(deleted)
                     stats.deletion_reconciled = True
@@ -172,7 +184,7 @@ class SyncerRunner:
                         extra={"source_type": source_type.value},
                     )
 
-            results[source_type] = stats
+            results[f"{kb_id}/{source_type.value}/{source_id}"] = stats
             logger.info(
                 "Completed sync pass for source_type",
                 extra={
@@ -193,7 +205,7 @@ class SyncerRunner:
         logger.info(
             "Sync cycle finished",
             extra={
-                "source_types": [st.value for st in results],
+                "source_scopes": list(results),
                 "total_errors": summary.total_errors,
                 "duration_ms": duration_ms,
             },

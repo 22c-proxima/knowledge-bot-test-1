@@ -11,7 +11,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
 from shared.config import LoadedConfig, load_config
-from shared.db import DatabasePool
+from shared.db import DatabasePool, require_knowledge_bases
 from shared.llm import LLMClient
 from shared.logging import configure_logging, get_logger
 from shared.qdrant_schema import create_qdrant_client
@@ -19,6 +19,7 @@ from tg_bot.debouncer import DebouncedBatch, MessageDebouncer
 from tg_bot.handlers import BotHandlers, TelegramReplySender, build_router
 from tg_bot.rag import RAGPipeline
 from tg_bot.repository import BotRepository
+from tg_bot.routing import KnowledgeBaseRouter
 from tg_bot.shadow import ShadowModeHandler
 from tg_bot.throttler import Throttler
 from tg_bot.watcher import PassiveWatcher
@@ -71,12 +72,12 @@ async def run_bot(loaded: LoadedConfig | None = None) -> None:
     postgres_dsn = cfg.resolve_postgres_dsn("bot")
     telegram_token = cfg.env.require_telegram_bot_token()
     shadow_chat_id = _resolve_shadow_chat_id(cfg)
-    collection_name = cfg.qdrant_collection_name
 
     db_pool = DatabasePool(postgres_dsn, min_size=1, max_size=10)
     qdrant = create_qdrant_client(
         url=cfg.env.qdrant_url,
         api_key=cfg.env.get_qdrant_api_key(),
+        timeout=cfg.env.qdrant_timeout_s,
     )
     llm = LLMClient(cfg.app.llm)
     bot = Bot(
@@ -85,8 +86,8 @@ async def run_bot(loaded: LoadedConfig | None = None) -> None:
     )
 
     stop_event = asyncio.Event()
-    watcher_task: asyncio.Task[None] | None = None
-    debouncer: MessageDebouncer | None = None
+    watcher_tasks: list[asyncio.Task[None]] = []
+    debouncers: list[MessageDebouncer] = []
 
     try:
         await db_pool.open()
@@ -94,73 +95,81 @@ async def run_bot(loaded: LoadedConfig | None = None) -> None:
         if not db_ok:
             raise RuntimeError("PostgreSQL healthcheck failed during tg-bot startup")
 
+        await require_knowledge_bases(db_pool, [kb.id for kb in cfg.app.knowledge_bases])
         me = await bot.get_me()
-        repository = BotRepository(db_pool)
-        rag = RAGPipeline(
-            qdrant=qdrant,
-            collection_name=collection_name,
-            llm=llm,
-            repository=repository,
-            retrieval_config=cfg.app.retrieval,
-        )
-        throttler = Throttler(repository, cfg.app.telegram.throttle)
         reply_sender = TelegramReplySender(bot)
-        shadow_handler = ShadowModeHandler(
-            repository=repository,
-            bot=bot,
-            shadow_chat_id=shadow_chat_id,
-            max_message_chars=cfg.app.telegram.max_answer_chars,
-        )
-        watcher = PassiveWatcher(
+        handlers_by_kb: dict[str, BotHandlers] = {}
+        for kb in cfg.app.knowledge_bases:
+            repository = BotRepository(db_pool, kb_id=kb.id)
+            rag = RAGPipeline(
+                kb_id=kb.id,
+                qdrant=qdrant,
+                collection_name=cfg.app.llm.qdrant_collection_name(kb.id),
+                llm=llm,
+                repository=repository,
+                retrieval_config=cfg.app.retrieval,
+            )
+            throttler = Throttler(repository, cfg.app.telegram.throttle)
+            shadow_handler = ShadowModeHandler(
+                repository=repository,
+                bot=bot,
+                shadow_chat_id=shadow_chat_id,
+                max_message_chars=cfg.app.telegram.max_answer_chars,
+            )
+            watcher = PassiveWatcher(
+                kb_id=kb.id,
+                config=cfg.app.telegram,
+                retrieval_config=cfg.app.retrieval,
+                repository=repository,
+                rag=rag,
+                llm=llm,
+                throttler=throttler,
+                shadow_handler=shadow_handler,
+                reply_sender=reply_sender,
+            )
+
+            async def _on_debounce_flush(
+                batch: DebouncedBatch, bound_watcher: PassiveWatcher = watcher
+            ) -> None:
+                await bound_watcher.handle_debounced_batch(batch)
+
+            debouncer = MessageDebouncer(
+                debounce_seconds=cfg.app.telegram.debounce_seconds,
+                on_flush=_on_debounce_flush,
+            )
+            debouncers.append(debouncer)
+            handlers_by_kb[kb.id] = BotHandlers(
+                config=cfg.app.telegram,
+                bot_id=me.id,
+                bot_username=me.username,
+                repository=repository,
+                rag=rag,
+                throttler=throttler,
+                debouncer=debouncer,
+                shadow_handler=shadow_handler,
+                reply_sender=reply_sender,
+            )
+            watcher_tasks.append(
+                asyncio.create_task(watcher.run_forever(stop_event), name=f"tg-bot-watcher-{kb.id}")
+            )
+
+        routing = KnowledgeBaseRouter(
             config=cfg.app.telegram,
-            retrieval_config=cfg.app.retrieval,
-            repository=repository,
-            rag=rag,
-            llm=llm,
-            throttler=throttler,
-            shadow_handler=shadow_handler,
+            knowledge_bases=cfg.app.knowledge_bases,
+            handlers=handlers_by_kb,
             reply_sender=reply_sender,
-        )
-
-        async def _on_debounce_flush(batch: DebouncedBatch) -> None:
-            await watcher.handle_debounced_batch(batch)
-
-        debouncer = MessageDebouncer(
-            debounce_seconds=cfg.app.telegram.debounce_seconds,
-            on_flush=_on_debounce_flush,
-        )
-        handlers = BotHandlers(
-            config=cfg.app.telegram,
             bot_id=me.id,
             bot_username=me.username,
-            repository=repository,
-            rag=rag,
-            throttler=throttler,
-            debouncer=debouncer,
-            shadow_handler=shadow_handler,
-            reply_sender=reply_sender,
         )
-
         dispatcher = Dispatcher()
-        dispatcher.include_router(build_router(handlers))
-
+        dispatcher.include_router(build_router(routing))
         logger.info(
-            "Starting tg-bot service",
+            "Starting one polling bot with isolated knowledge bases",
             extra={
-                "bot_id": me.id,
-                "bot_username": me.username,
-                "collection_name": collection_name,
+                "knowledge_base_count": len(handlers_by_kb),
                 "shadow_mode": cfg.app.telegram.shadow_mode,
-                "shadow_chat_id": shadow_chat_id,
-                "allowed_chats_count": len(cfg.app.telegram.allowed_chat_ids),
-                "passive_delay_seconds": cfg.app.telegram.passive_delay_seconds,
-                "debounce_seconds": cfg.app.telegram.debounce_seconds,
+                "bindings_count": len(cfg.app.telegram.bindings),
             },
-        )
-
-        watcher_task = asyncio.create_task(
-            watcher.run_forever(stop_event),
-            name="tg-bot-passive-watcher",
         )
 
         await dispatcher.start_polling(
@@ -171,17 +180,17 @@ async def run_bot(loaded: LoadedConfig | None = None) -> None:
         logger.info("Shutting down tg-bot service")
         stop_event.set()
 
-        if watcher_task is not None:
+        for task in watcher_tasks:
             try:
-                await asyncio.wait_for(watcher_task, timeout=_WATCHER_SHUTDOWN_TIMEOUT_S)
+                await asyncio.wait_for(task, timeout=_WATCHER_SHUTDOWN_TIMEOUT_S)
             except TimeoutError:
-                watcher_task.cancel()
+                task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await watcher_task
+                    await task
             except asyncio.CancelledError:
                 pass
 
-        if debouncer is not None:
+        for debouncer in debouncers:
             await debouncer.close(flush=False)
 
         with contextlib.suppress(Exception):

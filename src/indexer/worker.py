@@ -64,13 +64,17 @@ class IndexerWorker:
         embed_batch_size: int = 64,
         qdrant_batch_size: int = 64,
         worker_prefix: str | None = None,
+        kb_id: str = "default",
     ) -> None:
+        self.kb_id = kb_id
         self._repository = repository
         self._qdrant = qdrant
         self._llm = llm
         self._role_config = role_config
         self._config = indexer_config
-        self._summarizer = summarizer if summarizer is not None else CodeSummarizer(llm)
+        self._summarizer = (
+            summarizer if summarizer is not None else CodeSummarizer(llm, config=indexer_config)
+        )
         self._embed_batch_size = embed_batch_size
         self._qdrant_batch_size = qdrant_batch_size
         self._worker_prefix = worker_prefix or f"{socket.gethostname()}:{os.getpid()}"
@@ -79,12 +83,14 @@ class IndexerWorker:
     @property
     def collection_name(self) -> str:
         if self._collection_name is None:
-            return self._role_config.qdrant_collection_name()
+            return self._role_config.qdrant_collection_name(self.kb_id)
         return self._collection_name
 
     async def initialize(self) -> str:
         """Ensure the embedding-bound Qdrant hybrid collection and payload indexes exist."""
-        self._collection_name = await ensure_collection(self._qdrant, self._role_config)
+        self._collection_name = await ensure_collection(
+            self._qdrant, self._role_config, kb_id=self.kb_id
+        )
         logger.info(
             "Indexer Qdrant collection ready",
             extra={"collection_name": self._collection_name},
@@ -137,6 +143,8 @@ class IndexerWorker:
 
         Returns one of `"succeeded"`, `"skipped"`, or `"failed"`.
         """
+        if job.kb_id != self.kb_id:
+            raise ValueError("Indexer received a foreign knowledge base job")
         started = time.monotonic()
         collection = self.collection_name
 
@@ -151,6 +159,9 @@ class IndexerWorker:
                         job_id=job.job_id,
                     )
                     return "succeeded"
+
+                if doc.kb_id != self.kb_id:
+                    raise ValueError("Indexer received a foreign knowledge base document")
 
                 if doc.is_deleted:
                     target_version = doc.sync_version
@@ -265,11 +276,7 @@ class IndexerWorker:
 
         # 2. Optional semantic summary for code files via TRIAGE_MODEL (graceful fallback)
         code_summary: str | None = None
-        if (
-            doc.doc_kind == DocKind.CODE
-            and self._config.summarize_code_files
-            and cleaned.strip()
-        ):
+        if doc.doc_kind == DocKind.CODE and self._config.summarize_code_files and cleaned.strip():
             code_summary = await self._summarizer.summarize_code(
                 title=doc.title,
                 language=doc.language,
@@ -294,24 +301,30 @@ class IndexerWorker:
             code_summary=code_summary,
         )
 
+        sections = [sec.model_copy(update={"kb_id": self.kb_id}) for sec in chunk_result.sections]
+        chunks = [
+            chunk.model_copy(update={"kb_id": self.kb_id, "source_id": doc.source_id})
+            for chunk in chunk_result.chunks
+        ]
+
         # 4. Embed child chunks in batches & construct hybrid dense+sparse points
         points: list[models.PointStruct] = []
-        if chunk_result.chunks:
-            chunk_texts = [chunk.chunk_text for chunk in chunk_result.chunks]
+        if chunks:
+            chunk_texts = [chunk.chunk_text for chunk in chunks]
             dense_vectors = await self._llm.embed_texts(
                 chunk_texts,
                 batch_size=self._embed_batch_size,
             )
             points = [
                 build_chunk_point(payload, vector)
-                for payload, vector in zip(chunk_result.chunks, dense_vectors, strict=True)
+                for payload, vector in zip(chunks, dense_vectors, strict=True)
             ]
 
         # 5. Stage new Parent sections for (doc_id, version)
         await self._repository.replace_version_sections(
             doc_id=doc.doc_id,
             doc_version=version,
-            sections=chunk_result.sections,
+            sections=sections,
         )
 
         # 6. Upsert new Qdrant points BEFORE deleting old version (wait=True enforced)

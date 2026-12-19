@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import UTC, datetime
 import json
 import warnings
+from datetime import UTC, datetime
 
 from shared.config import load_config
 from shared.db import DatabasePool
@@ -35,15 +35,23 @@ QUESTIONS = [
 async def check(generate: bool) -> dict:
     cfg = load_config()
     warnings.filterwarnings("ignore", message="Api key is used with an insecure connection.*")
-    qdrant = create_qdrant_client(cfg.env.qdrant_url, cfg.env.get_qdrant_api_key())
+    qdrant = create_qdrant_client(
+        cfg.env.qdrant_url, cfg.env.get_qdrant_api_key(), timeout=cfg.env.qdrant_timeout_s
+    )
     try:
-        async with DatabasePool(cfg.resolve_postgres_dsn("bot")) as pool, LLMClient(cfg.app.llm) as llm:
+        async with (
+            DatabasePool(cfg.resolve_postgres_dsn("bot")) as pool,
+            LLMClient(cfg.app.llm) as llm,
+        ):
             repository = BotRepository(pool)
             pipeline = RAGPipeline(
-                qdrant=qdrant, collection_name=cfg.qdrant_collection_name, llm=llm,
-                repository=repository, retrieval_config=cfg.app.retrieval,
+                qdrant=qdrant,
+                collection_name=cfg.qdrant_collection_name,
+                llm=llm,
+                repository=repository,
+                retrieval_config=cfg.app.retrieval,
             )
-            async with pool.connection() as conn, conn.cursor() as cur:
+            async with pool.scoped("default").connection() as conn, conn.cursor() as cur:
                 await cur.execute("""
                     SELECT count(*) AS documents,
                            count(*) FILTER (WHERE indexed_version = sync_version AND NOT is_deleted) AS indexed
@@ -63,15 +71,22 @@ async def check(generate: bool) -> dict:
                 retrieval = await pipeline.retrieve(question)
                 docs = list(dict.fromkeys(ctx.doc_id for ctx in retrieval.contexts))
                 item = {
-                    "question": question, "expected_any": expected, "documents": docs,
+                    "question": question,
+                    "expected_any": expected,
+                    "documents": docs,
                     "gating_score": retrieval.gating_score,
-                    "expected_source_found": any(doc.endswith(path) for doc in docs for path in expected),
+                    "expected_source_found": any(
+                        doc.endswith(path) for doc in docs for path in expected
+                    ),
                 }
                 report["queries"].append(item)
                 if generate and question == "Как часто комета Галлея возвращается к Солнцу?":
-                    answer = await pipeline.generate_answer(question, retrieval.contexts, retrieval=retrieval)
+                    answer = await pipeline.generate_answer(
+                        question, retrieval.contexts, retrieval=retrieval
+                    )
                     report["sample_answer"] = {
-                        "question": question, "answer": answer.answer_markdown,
+                        "question": question,
+                        "answer": answer.answer_markdown,
                         "sources": [citation.doc_id for citation in answer.citations],
                         "tokens": answer.usage.total_tokens,
                     }
@@ -89,9 +104,18 @@ def main() -> int:
     try:
         report = asyncio.run(check(args.generate))
         print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0 if report["passed"] == report["total"] and report["counts"]["documents"] == report["counts"]["indexed"] else 1
+        return (
+            0
+            if report["passed"] == report["total"]
+            and report["counts"]["documents"] == report["counts"]["indexed"]
+            else 1
+        )
     except Exception as error:
-        print(json.dumps({"error": type(error).__name__, "http_status": getattr(error, "status_code", None)}))
+        print(
+            json.dumps(
+                {"error": type(error).__name__, "http_status": getattr(error, "status_code", None)}
+            )
+        )
         return 1
 
 

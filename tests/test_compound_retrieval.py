@@ -105,6 +105,15 @@ class CompoundRetrievalTests(unittest.IsolatedAsyncioTestCase):
         messages = self.llm.generate_structured_with_usage.await_args.args[1]
         self.assertIn("Сравниваем Титан и Луну", messages[1]["content"])
 
+    async def test_configured_planning_budgets_are_used(self):
+        self.pipeline._retrieval_config = RetrievalConfig(
+            query_plan_max_tokens=333, query_plan_parse_retries=0
+        )
+        await self.pipeline.retrieve(QUESTION)
+        kwargs = self.llm.generate_structured_with_usage.await_args.kwargs
+        self.assertEqual(kwargs["max_tokens"], 333)
+        self.assertEqual(kwargs["max_parse_retries"], 0)
+
     async def test_simple_question_does_not_call_planner(self):
         await self.pipeline.retrieve("Каковы размеры Титана?")
         self.llm.generate_structured_with_usage.assert_not_awaited()
@@ -178,7 +187,10 @@ class DirectGateTests(unittest.IsolatedAsyncioTestCase):
         rag.is_relevant.return_value = False
         rag.generate_answer = AsyncMock()
         handlers = BotHandlers(
-            config=TelegramConfig(allowed_chat_ids=[-1001]),
+            config=TelegramConfig(
+                allowed_chat_ids=[-1001],
+                bindings=[{"chat_id": -1001, "thread_id": 60, "kb_id": "default"}],
+            ),
             bot_id=1,
             bot_username="test_bot",
             repository=repository,
@@ -236,7 +248,10 @@ class PassiveCompoundQueueTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         watcher = PassiveWatcher(
-            config=TelegramConfig(allowed_chat_ids=[-1001]),
+            config=TelegramConfig(
+                allowed_chat_ids=[-1001],
+                bindings=[{"chat_id": -1001, "thread_id": 60, "kb_id": "default"}],
+            ),
             retrieval_config=RetrievalConfig(),
             repository=repository,
             rag=rag,

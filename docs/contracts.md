@@ -821,5 +821,7 @@ Compose passes the configured values to each service.
 - A new embedding collection does not automatically reindex existing documents. An unchanged
   document does not get a new job from `make sync`; an explicit reindex workflow is still needed.
 
-This addendum does not change the v1.0 DDL. See [current-state.md](current-state.md) for the
+The v1.0 DDL remains the historical baseline. Migration 003 adds KB-scoped columns,
+RLS policies, source identity and composite foreign keys; see [knowledge-bases.md](knowledge-bases.md).
+Per-KB collections, chat/topic bindings and scoped bot state supersede the earlier single-root assumption. See [current-state.md](current-state.md) for the
 implemented guarantees and gaps; a baseline requirement is not evidence of its fulfillment.

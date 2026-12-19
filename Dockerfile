@@ -64,3 +64,14 @@ FROM base AS tg-bot
 COPY --from=builder-bot --chown=appuser:appgroup /app/.venv /app/.venv
 USER appuser
 ENTRYPOINT ["python", "-m", "tg_bot"]
+
+# Isolated test runner; never mounts the real config, secrets or corpus.
+FROM base AS tests
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY src ./src
+COPY tests ./tests
+COPY migrations ./migrations
+COPY scripts/install.py ./scripts/install.py
+RUN uv sync --locked --all-extras
+USER appuser
+ENTRYPOINT ["python", "-m", "pytest"]

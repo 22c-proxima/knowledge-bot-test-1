@@ -24,7 +24,7 @@ class ProjectDocumentationTests(unittest.TestCase):
 
     def test_docker_receives_required_package_metadata(self):
         dockerfile = (ROOT / "Dockerfile").read_text()
-        self.assertEqual(dockerfile.count("COPY pyproject.toml uv.lock README.md LICENSE ./"), 3)
+        self.assertEqual(dockerfile.count("COPY pyproject.toml uv.lock README.md LICENSE ./"), 4)
         ignored = (ROOT / ".dockerignore").read_text().splitlines()
         self.assertIn("!README.md", ignored)
         self.assertIn("!LICENSE", ignored)

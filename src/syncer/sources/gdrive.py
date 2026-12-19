@@ -73,9 +73,7 @@ def _load_json_payload_from_env(env_var_name: str) -> dict[str, Any]:
             parsed = json.load(fh)
 
     if not isinstance(parsed, dict):
-        raise ValueError(
-            f"Google Drive credentials in '{env_var_name}' must be a JSON object."
-        )
+        raise ValueError(f"Google Drive credentials in '{env_var_name}' must be a JSON object.")
     return parsed
 
 
@@ -144,22 +142,34 @@ class GoogleDriveSource:
         *,
         code_extensions: Sequence[str] = DEFAULT_CODE_EXTENSIONS,
         max_code_bytes: int = 65_536,
-        max_markdown_bytes: int = 10 * 1024 * 1024,
-        max_retries: int = 5,
-        retry_base_delay: float = 1.0,
+        max_markdown_bytes: int | None = None,
+        max_retries: int | None = None,
+        retry_base_delay: float | None = None,
     ) -> None:
         self._config = config
         self._code_extensions: frozenset[str] = frozenset(
             ext.lower() if ext.startswith(".") else f".{ext.lower()}" for ext in code_extensions
         )
         self._max_code_bytes = max_code_bytes
-        self._max_markdown_bytes = max_markdown_bytes
-        self._max_retries = max_retries
-        self._retry_base_delay = retry_base_delay
+        self._max_markdown_bytes = (
+            max_markdown_bytes if max_markdown_bytes is not None else config.max_markdown_bytes
+        )
+        self._max_retries = max_retries if max_retries is not None else config.max_retries
+        self._retry_base_delay = (
+            retry_base_delay if retry_base_delay is not None else config.retry_base_delay_seconds
+        )
 
         self._lock = threading.Lock()
         self._credentials: BaseGoogleCredentials | None = None
         self._service: Any = None
+
+    @property
+    def kb_id(self) -> str:
+        return self._config.kb_id
+
+    @property
+    def source_id(self) -> str:
+        return self._config.source_id
 
     @property
     def source_type(self) -> SourceType:
@@ -421,6 +431,8 @@ class GoogleDriveSource:
                 else f"https://docs.google.com/document/d/{file_id}/edit"
             )
             return NormalizedDocument(
+                kb_id=self.kb_id,
+                source_id=self.source_id,
                 source_type=SourceType.GDRIVE,
                 external_id=file_id,
                 title=name,
@@ -458,9 +470,7 @@ class GoogleDriveSource:
             return None
 
         doc_kind, language, resolved_mime = classification
-        size_limit = (
-            self._max_code_bytes if doc_kind == DocKind.CODE else self._max_markdown_bytes
-        )
+        size_limit = self._max_code_bytes if doc_kind == DocKind.CODE else self._max_markdown_bytes
 
         raw_size = item.get("size")
         if raw_size is not None:
@@ -477,7 +487,7 @@ class GoogleDriveSource:
                         },
                     )
                     return None
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 pass
 
         raw_bytes = await self._download_media(file_id)
@@ -505,6 +515,8 @@ class GoogleDriveSource:
         source_url = str(web_view_link) if web_view_link else None
 
         return NormalizedDocument(
+            kb_id=self.kb_id,
+            source_id=self.source_id,
             source_type=SourceType.GDRIVE,
             external_id=file_id,
             title=name,

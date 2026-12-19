@@ -15,6 +15,7 @@ services:
       - postgres_data:/var/lib/postgresql
       - ./migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
       - ./migrations/002_roles_and_grants.sh:/docker-entrypoint-initdb.d/002_roles_and_grants.sh:ro
+      - ./migrations/003_knowledge_bases.sql:/docker-entrypoint-initdb.d/003_knowledge_bases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -68,6 +69,8 @@ services:
     environment:
       # Strict secret isolation: NO Telegram token, NO LLM API keys, NO Qdrant access
       CONFIG_PATH: /app/config.yaml
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      JSON_LOGS: ${JSON_LOGS:-}
       POSTGRES_DSN_SYNCER: ${POSTGRES_DSN_SYNCER:-postgresql://syncer_role:${POSTGRES_SYNCER_PASSWORD:?POSTGRES_SYNCER_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-knowledge_bot}}
       GOOGLE_SERVICE_ACCOUNT_JSON: ${GOOGLE_SERVICE_ACCOUNT_JSON:-}
       GOOGLE_OAUTH2_TOKEN_JSON: ${GOOGLE_OAUTH2_TOKEN_JSON:-}
@@ -103,8 +106,11 @@ services:
     environment:
       # Strict secret isolation: NO Telegram token, NO Google Drive creds, NO local_md volume
       CONFIG_PATH: /app/config.yaml
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      JSON_LOGS: ${JSON_LOGS:-}
       POSTGRES_DSN_INDEXER: ${POSTGRES_DSN_INDEXER:-postgresql://indexer_role:${POSTGRES_INDEXER_PASSWORD:?POSTGRES_INDEXER_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-knowledge_bot}}
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_TIMEOUT_S: ${QDRANT_TIMEOUT_S:-30}
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       TRIAGE_API_KEY: ${TRIAGE_API_KEY:-}
@@ -138,8 +144,11 @@ services:
     environment:
       # Strict secret isolation: NO Google Drive creds, NO local_md volume, read-only KB DB role
       CONFIG_PATH: /app/config.yaml
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      JSON_LOGS: ${JSON_LOGS:-}
       POSTGRES_DSN_BOT: ${POSTGRES_DSN_BOT:-postgresql://bot_role:${POSTGRES_BOT_PASSWORD:?POSTGRES_BOT_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-knowledge_bot}}
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_TIMEOUT_S: ${QDRANT_TIMEOUT_S:-30}
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN is required}
       TELEGRAM_SHADOW_CHAT_ID: ${TELEGRAM_SHADOW_CHAT_ID:-}

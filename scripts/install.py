@@ -69,6 +69,7 @@ def explain_configuration(root: Path) -> None:
         "    LOCAL_KB_DIR / CONFIG_FILE — при необходимости свои пути.\n"
         "  config.yaml:\n"
         "    telegram.allowed_chat_ids — ID разрешённых чатов; [] запрещает все чаты, включая ЛС;\n"
+        "    telegram.bindings — явная привязка чата/темы к knowledge_bases; без неё поиска нет;\n"
         "    llm.* — реальные model/base_url, для embeddings ещё и верная dimensions;\n"
         "    sources.enabled — источник документов.\n"
         "  TELEGRAM_SHADOW_CHAT_ID — только необязательный адрес превью, не allowlist.\n"

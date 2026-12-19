@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from shared.config import IndexerConfig
 from shared.llm import ChatMessage, LLMClient
 from shared.logging import get_logger
 from shared.prompts import load_prompt
@@ -18,12 +19,20 @@ class CodeSummarizer:
         self,
         llm: LLMClient,
         *,
-        max_code_chars: int = 12_000,
-        max_output_tokens: int = 400,
+        config: IndexerConfig | None = None,
+        max_code_chars: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> None:
         self._llm = llm
-        self._max_code_chars = max_code_chars
-        self._max_output_tokens = max_output_tokens
+        settings = config if config is not None else IndexerConfig()
+        self._max_code_chars = (
+            max_code_chars if max_code_chars is not None else settings.summary_max_code_chars
+        )
+        self._max_output_tokens = (
+            max_output_tokens
+            if max_output_tokens is not None
+            else settings.summary_max_output_tokens
+        )
 
     async def summarize_code(
         self,

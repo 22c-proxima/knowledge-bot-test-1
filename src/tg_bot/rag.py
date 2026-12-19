@@ -27,7 +27,6 @@ from tg_bot.repository import ParentSectionRecord
 logger = get_logger(__name__)
 
 _CHARS_PER_TOKEN_ESTIMATE = 4
-_RERANK_DOC_MAX_CHARS = 2400
 
 
 class SectionReader(Protocol):
@@ -44,6 +43,7 @@ class Citation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = "default"
     doc_id: str
     section_id: UUID
     title: str
@@ -131,6 +131,7 @@ def _trim_contexts_to_budget(
                 content = f"{sec.content[:max_chars].rstrip()}\n…[обрезано по лимиту контекста]"
                 selected.append(
                     RetrievedContext(
+                        kb_id=sec.kb_id,
                         doc_id=sec.doc_id,
                         section_id=sec.section_id,
                         title=sec.title,
@@ -147,6 +148,7 @@ def _trim_contexts_to_budget(
 
         selected.append(
             RetrievedContext(
+                kb_id=sec.kb_id,
                 doc_id=sec.doc_id,
                 section_id=sec.section_id,
                 title=sec.title,
@@ -175,6 +177,7 @@ def build_citations(contexts: Sequence[RetrievedContext]) -> list[Citation]:
         seen.add(key)
         citations.append(
             Citation(
+                kb_id=ctx.kb_id,
                 doc_id=ctx.doc_id,
                 section_id=ctx.section_id,
                 title=ctx.title,
@@ -186,11 +189,13 @@ def build_citations(contexts: Sequence[RetrievedContext]) -> list[Citation]:
     return citations
 
 
-def _rerank_document_text(section: ParentSectionRecord, best_chunk: str | None) -> str:
+def _rerank_document_text(
+    section: ParentSectionRecord, best_chunk: str | None, *, max_chars: int
+) -> str:
     heading = " › ".join(section.heading_path) if section.heading_path else ""
     prefix = f"{section.title} | {heading}\n" if heading else f"{section.title}\n"
     body = section.code_summary or best_chunk or section.content
-    return f"{prefix}{body}"[:_RERANK_DOC_MAX_CHARS]
+    return f"{prefix}{body}"[:max_chars]
 
 
 def _merge_context_groups(
@@ -241,14 +246,20 @@ class RAGPipeline:
         llm: LLMClient,
         repository: SectionReader,
         retrieval_config: RetrievalConfig,
-        max_context_tokens: int = 6000,
+        max_context_tokens: int | None = None,
+        kb_id: str = "default",
     ) -> None:
+        self.kb_id = kb_id
         self._qdrant = qdrant
         self._collection_name = collection_name
         self._llm = llm
         self._repository = repository
         self._retrieval_config = retrieval_config
-        self._max_context_tokens = max_context_tokens
+        self._max_context_tokens = (
+            max_context_tokens
+            if max_context_tokens is not None
+            else retrieval_config.max_context_tokens
+        )
 
     async def _run_hybrid_search(
         self,
@@ -266,6 +277,7 @@ class RAGPipeline:
         return await hybrid_search(
             self._qdrant,
             self._collection_name,
+            kb_id=self.kb_id,
             query_text=query,
             dense_vector=dense_vector,
             dense_top_k=cfg.dense_top_k,
@@ -306,10 +318,15 @@ class RAGPipeline:
             limit = min(cfg.max_subqueries, cfg.final_top_n)
             planned = await self._llm.generate_structured_with_usage(
                 "triage",
-                build_query_plan_messages(query, recent_messages, max_queries=limit),
+                build_query_plan_messages(
+                    query,
+                    recent_messages,
+                    max_queries=limit,
+                    max_history_message_chars=cfg.history_message_max_chars,
+                ),
                 QueryPlan,
-                max_tokens=2048,
-                max_parse_retries=1,
+                max_tokens=cfg.query_plan_max_tokens,
+                max_parse_retries=cfg.query_plan_parse_retries,
             )
             usage = planned.usage
             queries = list(dict.fromkeys(planned.value.queries))[:limit]
@@ -403,6 +420,8 @@ class RAGPipeline:
         best_chunk_by_section: dict[UUID, str] = {}
 
         for hit in search_result.hits:
+            if hit.payload.kb_id != self.kb_id:
+                continue
             sid = hit.payload.section_id
             if sid not in hit_score_by_section:
                 ordered_section_ids.append(sid)
@@ -410,6 +429,7 @@ class RAGPipeline:
                 best_chunk_by_section[sid] = hit.payload.chunk_text
 
         active_sections = await self._repository.fetch_parent_sections(ordered_section_ids)
+        active_sections = [sec for sec in active_sections if sec.kb_id == self.kb_id]
         if not active_sections:
             return RetrievalResult(
                 contexts=[],
@@ -425,7 +445,11 @@ class RAGPipeline:
         if cfg.reranker_enabled:
             if self._llm.has_reranker:
                 docs = [
-                    _rerank_document_text(sec, best_chunk_by_section.get(sec.section_id))
+                    _rerank_document_text(
+                        sec,
+                        best_chunk_by_section.get(sec.section_id),
+                        max_chars=cfg.rerank_document_max_chars,
+                    )
                     for sec in active_sections
                 ]
                 reranked = await self._llm.rerank(
@@ -480,6 +504,7 @@ class RAGPipeline:
             return []
 
         active_sections = await self._repository.fetch_parent_sections(section_ids)
+        active_sections = [sec for sec in active_sections if sec.kb_id == self.kb_id]
         if not active_sections:
             return []
 
@@ -498,11 +523,14 @@ class RAGPipeline:
         mode: AnswerMode = "fast",
     ) -> RAGAnswer:
         """Synthesize a strictly grounded Markdown answer with verified citations."""
+        if any(ctx.kb_id != self.kb_id for ctx in contexts):
+            raise ValueError("Cannot generate an answer using foreign knowledge base context")
         messages = build_answer_messages(
             question,
             contexts,
             recent_messages=recent_messages,
             mode=mode,
+            max_history_message_chars=self._retrieval_config.history_message_max_chars,
         )
         llm_result = await self._llm.generate_text_with_usage("answer", messages)
         citations = build_citations(contexts)

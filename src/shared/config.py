@@ -83,6 +83,8 @@ class IndexerConfig(BaseModel):
     qdrant_batch_size: int = Field(default=64, ge=1)
     strip_base64_images: bool = True
     summarize_code_files: bool = True
+    summary_max_code_chars: int = Field(default=12000, ge=100)
+    summary_max_output_tokens: int = Field(default=400, ge=1)
     chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
 
 
@@ -99,6 +101,11 @@ class RetrievalConfig(BaseModel):
     reranker_enabled: bool = False
     decompose_questions: bool = True
     max_subqueries: int = Field(default=4, ge=2, le=6)
+    max_context_tokens: int = Field(default=6000, ge=256)
+    history_message_max_chars: int = Field(default=500, ge=1)
+    rerank_document_max_chars: int = Field(default=2400, ge=1)
+    query_plan_max_tokens: int = Field(default=2048, ge=1)
+    query_plan_parse_retries: int = Field(default=1, ge=0)
 
 
 class ThrottleConfig(BaseModel):
@@ -113,18 +120,37 @@ class ThrottleConfig(BaseModel):
     fast_path_bypasses_throttle: bool = True
 
 
+class KnowledgeBaseConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    title: str = Field(min_length=1)
+
+
+class ChatBinding(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    chat_id: int
+    thread_id: int | None = Field(default=None, ge=0)
+    kb_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+
+
 class TelegramConfig(BaseModel):
     """Telegram bot behavior, Shadow Mode, and 5-minute Passive Watcher settings."""
 
     model_config = ConfigDict(frozen=True)
 
     allowed_chat_ids: list[int] = Field(default_factory=list)
+    bindings: list[ChatBinding] = Field(default_factory=list)
     shadow_mode: bool = True
     shadow_mode_affects_fast_path: bool = False
     shadow_chat_id: int | None = None
     debounce_seconds: int = Field(default=15, ge=0)
     passive_delay_seconds: int = Field(default=300, ge=0)
     watcher_poll_seconds: float = Field(default=5.0, gt=0.0)
+    watcher_batch_size: int = Field(default=10, ge=1)
+    judge_max_messages: int = Field(default=50, ge=1)
+    active_discussion_window_seconds: int = Field(default=60, ge=0)
+    min_message_chars: int = Field(default=8, ge=1)
+    history_prune_interval_seconds: int = Field(default=3600, ge=1)
     question_ttl_seconds: int = Field(default=900, ge=60)
     snooze_seconds: int = Field(default=120, ge=0)
     max_snoozes: int = Field(default=1, ge=0)
@@ -134,12 +160,27 @@ class TelegramConfig(BaseModel):
     max_answer_chars: int = Field(default=3500, ge=256, le=4096)
     throttle: ThrottleConfig = Field(default_factory=ThrottleConfig)
 
+    def resolve_kb(self, chat_id: int, thread_id: int) -> str | None:
+        if chat_id not in self.allowed_chat_ids:
+            return None
+        for binding in self.bindings:
+            if binding.chat_id == chat_id and binding.thread_id == thread_id:
+                return binding.kb_id
+        for binding in self.bindings:
+            if binding.chat_id == chat_id and binding.thread_id is None:
+                return binding.kb_id
+        return None
+
 
 class AppConfig(BaseModel):
     """Complete non-secret runtime configuration parsed from config.yaml."""
 
     model_config = ConfigDict(frozen=True)
 
+    knowledge_bases: list[KnowledgeBaseConfig] = Field(
+        default_factory=lambda: [KnowledgeBaseConfig(id="default", title="Основная БЗ")],
+        min_length=1,
+    )
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     llm: RoleModelConfig
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
@@ -149,7 +190,28 @@ class AppConfig(BaseModel):
 
     @property
     def qdrant_collection_name(self) -> str:
-        return self.llm.qdrant_collection_name()
+        return self.llm.qdrant_collection_name("default")
+
+    @model_validator(mode="after")
+    def validate_kb_references(self):
+        ids = [kb.id for kb in self.knowledge_bases]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate knowledge base IDs")
+        sources = [(source.kb_id, source.type, source.source_id) for source in self.sources.enabled]
+        if len(sources) != len(set(sources)):
+            raise ValueError("Duplicate source identity; use stable source_id values")
+        if any(source.kb_id not in ids for source in self.sources.enabled):
+            raise ValueError("Source references unknown knowledge base")
+        bindings = [(item.chat_id, item.thread_id) for item in self.telegram.bindings]
+        if len(bindings) != len(set(bindings)):
+            raise ValueError("Duplicate chat/topic bindings")
+        if any(item.kb_id not in ids for item in self.telegram.bindings):
+            raise ValueError("Binding references unknown knowledge base")
+        if any(
+            item.chat_id not in self.telegram.allowed_chat_ids for item in self.telegram.bindings
+        ):
+            raise ValueError("Bound chat is not allowlisted")
+        return self
 
 
 def _clean_secret(value: SecretStr | None) -> str | None:
@@ -183,6 +245,7 @@ class ServiceEnvSettings(BaseSettings):
 
     # Qdrant connection (indexer & tg-bot only)
     qdrant_url: str = Field(default="http://qdrant:6333", alias="QDRANT_URL")
+    qdrant_timeout_s: float = Field(default=30.0, gt=0, alias="QDRANT_TIMEOUT_S")
     qdrant_api_key: SecretStr | None = Field(default=None, alias="QDRANT_API_KEY")
 
     # Telegram settings (tg-bot only)
@@ -196,7 +259,7 @@ class ServiceEnvSettings(BaseSettings):
     )
     json_logs: bool | None = Field(default=None, alias="JSON_LOGS")
 
-    @field_validator("telegram_shadow_chat_id", mode="before")
+    @field_validator("telegram_shadow_chat_id", "log_level", "json_logs", mode="before")
     @classmethod
     def _empty_str_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

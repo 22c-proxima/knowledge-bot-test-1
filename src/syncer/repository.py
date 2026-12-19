@@ -36,8 +36,12 @@ class UpsertResult:
 class SyncerRepository:
     """Transactional persistence for source documents and index job enqueueing."""
 
-    def __init__(self, pool: DatabasePool) -> None:
-        self._pool = pool
+    def __init__(self, pool: DatabasePool, *, kb_id: str = "default") -> None:
+        self.kb_id = kb_id
+        self._pool = pool.scoped(kb_id)
+
+    def for_kb(self, kb_id: str) -> SyncerRepository:
+        return SyncerRepository(self._pool, kb_id=kb_id)
 
     async def upsert_document(self, doc: NormalizedDocument) -> UpsertResult:
         """Atomically upsert a document and enqueue an UPSERT job only when changed.
@@ -46,6 +50,8 @@ class SyncerRepository:
         `index_jobs` never diverge. Unchanged active documents do not bump
         `sync_version` and do not enqueue a job.
         """
+        if doc.kb_id != self.kb_id:
+            raise ValueError("Document knowledge base does not match repository")
         async with self._pool.transaction() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
@@ -75,6 +81,7 @@ class SyncerRepository:
                             doc_id,
                             source_type,
                             external_id,
+                            source_id,
                             title,
                             source_url,
                             mime_type,
@@ -92,7 +99,7 @@ class SyncerRepository:
                             updated_at
                         )
                         VALUES (
-                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                             1, 0, FALSE, %s, NOW(), NOW()
                         )
                         """,
@@ -100,6 +107,7 @@ class SyncerRepository:
                             doc.doc_id,
                             doc.source_type.value,
                             doc.external_id,
+                            doc.source_id,
                             doc.title,
                             doc.source_url,
                             doc.mime_type,
@@ -206,6 +214,8 @@ class SyncerRepository:
         self,
         source_type: SourceType,
         seen_doc_ids: Collection[str],
+        *,
+        source_id: str = "default",
     ) -> list[str]:
         """Soft-delete active documents for `source_type` missing from `seen_doc_ids`.
 
@@ -221,12 +231,12 @@ class SyncerRepository:
                     """
                     SELECT doc_id, sync_version
                     FROM source_documents
-                    WHERE source_type = %s
+                    WHERE source_type = %s AND source_id = %s
                       AND is_deleted = FALSE
                     ORDER BY doc_id ASC
                     FOR UPDATE
                     """,
-                    (source_type.value,),
+                    (source_type.value, source_id),
                 )
                 active_rows = await cur.fetchall()
 

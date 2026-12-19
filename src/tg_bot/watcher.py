@@ -36,8 +36,6 @@ from tg_bot.throttler import Throttler
 
 logger = get_logger(__name__)
 
-_PRUNE_INTERVAL_SECONDS = 3600
-
 
 class ReplySendResult(BaseModel):
     """Outcome of sending a threaded Telegram reply."""
@@ -112,13 +110,15 @@ class PassiveWatcher:
         throttler: Throttler,
         shadow_handler: ShadowModeHandler,
         reply_sender: ReplySender,
+        kb_id: str = "default",
         clock: Callable[[], datetime] = utc_now,
         question_ttl_seconds: int | None = None,
         snooze_seconds: int | None = None,
         max_snoozes: int | None = None,
-        active_discussion_window_seconds: int = 60,
-        min_message_chars: int = 8,
+        active_discussion_window_seconds: int | None = None,
+        min_message_chars: int | None = None,
     ) -> None:
+        self.kb_id = kb_id
         self._config = config
         self._retrieval_config = retrieval_config
         self._repository = repository
@@ -147,8 +147,15 @@ class PassiveWatcher:
             0,
             max_snoozes if max_snoozes is not None else default_max_snoozes,
         )
-        self._active_discussion_window_seconds = max(0, active_discussion_window_seconds)
-        self._min_message_chars = max(1, min_message_chars)
+        self._active_discussion_window_seconds = max(
+            0,
+            active_discussion_window_seconds
+            if active_discussion_window_seconds is not None
+            else config.active_discussion_window_seconds,
+        )
+        self._min_message_chars = max(
+            1, min_message_chars if min_message_chars is not None else config.min_message_chars
+        )
         self._last_prune_at: datetime | None = None
 
     # ------------------------------------------------------------------
@@ -157,7 +164,7 @@ class PassiveWatcher:
 
     async def handle_debounced_batch(self, batch: DebouncedBatch) -> PendingQuestion | None:
         """Process a debounced author burst through Stages 0 -> 1 -> 2."""
-        if batch.chat_id not in self._allowed_chat_ids:
+        if self._config.resolve_kb(batch.chat_id, batch.thread_id) != self.kb_id:
             return None
 
         passed, _ = passes_stage0_filter(batch.text, min_chars=self._min_message_chars)
@@ -187,6 +194,8 @@ class PassiveWatcher:
         debounce_until: datetime,
         existing_question_id: int | None,
     ) -> PendingQuestion | None:
+        if self._config.resolve_kb(chat_id, thread_id) != self.kb_id:
+            return None
         started_ns = time.monotonic_ns()
 
         recent_messages = await self._repository.fetch_recent_messages(
@@ -230,6 +239,7 @@ class PassiveWatcher:
             question_text,
             recent_messages,
             retrieval.contexts,
+            max_history_message_chars=self._retrieval_config.history_message_max_chars,
         )
         triage_llm_result = await self._llm.generate_structured_with_usage(
             "triage",
@@ -367,8 +377,12 @@ class PassiveWatcher:
         )
 
         # Crash-recovery / DB-backed debounce rows, if any exist
-        due_debouncing = await self._repository.fetch_due_debouncing_questions(limit=10)
+        due_debouncing = await self._repository.fetch_due_debouncing_questions(
+            limit=self._config.watcher_batch_size
+        )
         for pending in due_debouncing:
+            if not await self._check_pending_binding(pending):
+                continue
             passed, reason = passes_stage0_filter(
                 pending.question_text,
                 min_chars=self._min_message_chars,
@@ -397,7 +411,9 @@ class PassiveWatcher:
                     extra={"question_id": pending.id, "chat_id": pending.chat_id},
                 )
 
-        claimed = await self._repository.claim_due_waiting_questions(limit=10)
+        claimed = await self._repository.claim_due_waiting_questions(
+            limit=self._config.watcher_batch_size
+        )
         processed = 0
         for item in claimed:
             processed += 1
@@ -431,7 +447,8 @@ class PassiveWatcher:
         now = self._clock()
         if (
             self._last_prune_at is not None
-            and (now - self._last_prune_at).total_seconds() < _PRUNE_INTERVAL_SECONDS
+            and (now - self._last_prune_at).total_seconds()
+            < self._config.history_prune_interval_seconds
         ):
             return
         self._last_prune_at = now
@@ -482,11 +499,26 @@ class PassiveWatcher:
             not msg.is_bot and msg.created_at >= recent_cutoff for msg in subsequent_messages
         )
 
+    async def _check_pending_binding(self, question: PendingQuestion) -> bool:
+        if (
+            question.kb_id == self.kb_id
+            and self._config.resolve_kb(question.chat_id, question.thread_id) == self.kb_id
+        ):
+            return True
+        await self._repository.mark_pending_question_status(
+            question_id=question.id,
+            status=PendingQuestionStatus.SKIPPED,
+            triage_reason="kb_binding_changed",
+        )
+        return False
+
     async def _process_due_question(
         self,
         question: PendingQuestion,
         created_at: datetime,
     ) -> None:
+        if not await self._check_pending_binding(question):
+            return
         started_ns = time.monotonic_ns()
         now = self._clock()
 
@@ -534,7 +566,7 @@ class PassiveWatcher:
             chat_id=question.chat_id,
             thread_id=question.thread_id,
             after_message_id=question.trigger_message_id,
-            limit=50,
+            limit=self._config.judge_max_messages,
         )
         merged_id_set = set(question.merged_message_ids)
         subsequent_messages = [msg for msg in raw_after if msg.message_id not in merged_id_set]
@@ -547,6 +579,7 @@ class PassiveWatcher:
                 question.question_text,
                 trigger_message_id=question.trigger_message_id,
                 subsequent_messages=subsequent_messages,
+                max_history_message_chars=self._retrieval_config.history_message_max_chars,
             )
             judge_llm_result = await self._llm.generate_structured_with_usage(
                 "triage",

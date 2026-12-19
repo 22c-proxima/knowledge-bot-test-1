@@ -12,7 +12,7 @@ from indexer.repository import IndexerRepository
 from indexer.summarizer import CodeSummarizer
 from indexer.worker import IndexerWorker
 from shared.config import load_config
-from shared.db import DatabasePool
+from shared.db import DatabasePool, require_knowledge_bases
 from shared.llm import LLMClient
 from shared.logging import configure_logging, get_logger
 from shared.qdrant_schema import create_qdrant_client
@@ -68,7 +68,7 @@ async def _run(args: argparse.Namespace) -> int:
 
     dsn = loaded.resolve_postgres_dsn("indexer")
     concurrency = loaded.app.indexer.worker_concurrency
-    pool_max = max(5, concurrency * 2 + 2)
+    pool_max = max(5, concurrency * len(loaded.app.knowledge_bases) * 2 + 2)
 
     stop_event = asyncio.Event()
     _install_signal_handlers(asyncio.get_running_loop(), stop_event)
@@ -76,6 +76,7 @@ async def _run(args: argparse.Namespace) -> int:
     qdrant = create_qdrant_client(
         loaded.env.qdrant_url,
         loaded.env.get_qdrant_api_key(),
+        timeout=loaded.env.qdrant_timeout_s,
     )
 
     try:
@@ -83,25 +84,33 @@ async def _run(args: argparse.Namespace) -> int:
             DatabasePool(dsn, min_size=1, max_size=pool_max) as pool,
             LLMClient(loaded.app.llm) as llm,
         ):
-            repository = IndexerRepository(pool)
-            summarizer = CodeSummarizer(llm)
-            worker = IndexerWorker(
-                repository=repository,
-                qdrant=qdrant,
-                llm=llm,
-                role_config=loaded.app.llm,
-                indexer_config=loaded.app.indexer,
-                summarizer=summarizer,
-                embed_batch_size=loaded.app.indexer.embed_batch_size,
-                qdrant_batch_size=loaded.app.indexer.qdrant_batch_size,
-            )
-
-            if args.once:
-                stats = await worker.run_once(stop_event)
-                return 1 if stats.failed > 0 else 0
-
-            await worker.run_forever(stop_event)
-            return 0
+            await require_knowledge_bases(pool, [kb.id for kb in loaded.app.knowledge_bases])
+            summarizer = CodeSummarizer(llm, config=loaded.app.indexer)
+            workers = [
+                IndexerWorker(
+                    repository=IndexerRepository(pool, kb_id=kb.id),
+                    kb_id=kb.id,
+                    qdrant=qdrant,
+                    llm=llm,
+                    role_config=loaded.app.llm,
+                    indexer_config=loaded.app.indexer,
+                    summarizer=summarizer,
+                    embed_batch_size=loaded.app.indexer.embed_batch_size,
+                    qdrant_batch_size=loaded.app.indexer.qdrant_batch_size,
+                )
+                for kb in loaded.app.knowledge_bases
+            ]
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(
+                        worker.run_once(stop_event)
+                        if args.once
+                        else worker.run_forever(stop_event),
+                        name=f"indexer-{worker.kb_id}",
+                    )
+                    for worker in workers
+                ]
+            return 1 if any(task.result().failed > 0 for task in tasks) else 0
     finally:
         await qdrant.close()
 

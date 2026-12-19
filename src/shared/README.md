@@ -27,3 +27,6 @@ Cosine score не равен RRF rank score: для gate используетс�
 
 [Контракты](../../docs/contracts.md) фиксируют исходный baseline;
 [текущее состояние](../../docs/current-state.md) — актуальные ограничения реализации.
+
+Классификация YAML/env/констант и новые операционные лимиты —
+[configuration.md](../../docs/configuration.md). Пустые LOG_LEVEL/JSON_LOGS не переопределяют YAML.

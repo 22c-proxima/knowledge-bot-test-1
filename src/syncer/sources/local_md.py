@@ -219,6 +219,14 @@ class LocalMarkdownSource:
         self._ignore_patterns = tuple(resolved_ignores)
 
     @property
+    def kb_id(self) -> str:
+        return self._config.kb_id
+
+    @property
+    def source_id(self) -> str:
+        return self._config.source_id
+
+    @property
     def source_type(self) -> SourceType:
         return SourceType.LOCAL_MD
 
@@ -345,6 +353,8 @@ class LocalMarkdownSource:
 
                 documents.append(
                     NormalizedDocument(
+                        kb_id=self.kb_id,
+                        source_id=self.source_id,
                         source_type=SourceType.LOCAL_MD,
                         external_id=rel_posix,
                         title=title,

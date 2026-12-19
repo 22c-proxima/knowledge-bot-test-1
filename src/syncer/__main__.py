@@ -9,7 +9,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from shared.config import load_config
-from shared.db import DatabasePool
+from shared.db import DatabasePool, require_knowledge_bases
 from shared.logging import configure_logging, get_logger
 from syncer.repository import SyncerRepository
 from syncer.runner import SyncerRunner, build_sources
@@ -71,6 +71,7 @@ async def _run(args: argparse.Namespace) -> int:
     _install_signal_handlers(asyncio.get_running_loop(), stop_event)
 
     async with DatabasePool(dsn, min_size=1, max_size=5) as pool:
+        await require_knowledge_bases(pool, [kb.id for kb in loaded.app.knowledge_bases])
         repository = SyncerRepository(pool)
         runner = SyncerRunner(
             repository=repository,

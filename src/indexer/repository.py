@@ -30,6 +30,8 @@ class SourceDocumentRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    kb_id: str = "default"
+    source_id: str = "default"
     doc_id: str
     source_type: SourceType
     external_id: str
@@ -52,8 +54,9 @@ class SourceDocumentRecord(BaseModel):
 class IndexerRepository:
     """Least-privilege PostgreSQL data access layer for `indexer_role`."""
 
-    def __init__(self, pool: DatabasePool) -> None:
-        self._pool = pool
+    def __init__(self, pool: DatabasePool, *, kb_id: str = "default") -> None:
+        self.kb_id = kb_id
+        self._pool = pool.scoped(kb_id)
 
     async def claim_next_job(
         self,
@@ -94,6 +97,8 @@ class IndexerRepository:
                 """
                 SELECT
                     doc_id,
+                    kb_id,
+                    source_id,
                     source_type,
                     external_id,
                     title,
@@ -132,6 +137,11 @@ class IndexerRepository:
         Deletes any leftover rows from a previously failed attempt of the SAME
         `doc_version`, then inserts all new `SectionRecord`s in one transaction.
         """
+        if any(
+            sec.kb_id != self.kb_id or sec.doc_id != doc_id or sec.doc_version != doc_version
+            for sec in sections
+        ):
+            raise ValueError("Section does not match target knowledge base/document/version")
         async with self._pool.transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 """

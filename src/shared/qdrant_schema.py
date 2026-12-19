@@ -56,6 +56,8 @@ SPARSE_VECTOR_NAME = "sparse"
 SPARSE_VOCAB_SIZE = 2_147_483_647  # 2^31 - 1 (fits signed & unsigned 32-bit int)
 
 PAYLOAD_INDEXES: tuple[tuple[str, models.PayloadSchemaType], ...] = (
+    ("kb_id", models.PayloadSchemaType.KEYWORD),
+    ("source_id", models.PayloadSchemaType.KEYWORD),
     ("doc_id", models.PayloadSchemaType.KEYWORD),
     ("doc_version", models.PayloadSchemaType.INTEGER),
     ("section_id", models.PayloadSchemaType.KEYWORD),
@@ -66,9 +68,7 @@ PAYLOAD_INDEXES: tuple[tuple[str, models.PayloadSchemaType], ...] = (
 # Captures words, Cyrillic/Latin tokens, snake_case, kebab-case, file paths, dotted paths
 _SPAN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+(?:[_\-/.:][A-Za-zА-Яа-яЁё0-9]+)*")
 _SEPARATOR_SPLIT_RE = re.compile(r"[_\-/.:]+")
-_CAMEL_BOUNDARY_RE = re.compile(
-    r"(?<=[a-zа-яё])(?=[A-ZА-ЯЁ])|(?<=[A-ZА-ЯЁ])(?=[A-ZА-ЯЁ][a-zа-яё])"
-)
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-zа-яё])(?=[A-ZА-ЯЁ])|(?<=[A-ZА-ЯЁ])(?=[A-ZА-ЯЁ][a-zа-яё])")
 
 
 def _normalize_token(token: str) -> str:
@@ -144,9 +144,9 @@ def make_point_id(
     return str(uuid5(NAMESPACE_URL, f"{doc_id}:v{doc_version}:{section_id}:{chunk_index}"))
 
 
-def collection_name_for(role_config: RoleModelConfig) -> str:
+def collection_name_for(role_config: RoleModelConfig, kb_id: str | None = None) -> str:
     """Return the embedding-bound Qdrant collection name (`kb_{slug}_d{dims}`)."""
-    return role_config.qdrant_collection_name()
+    return role_config.qdrant_collection_name(kb_id)
 
 
 def create_qdrant_client(
@@ -163,9 +163,11 @@ def create_qdrant_client(
 async def ensure_collection(
     client: AsyncQdrantClient,
     role_config: RoleModelConfig,
+    *,
+    kb_id: str | None = None,
 ) -> str:
     """Idempotently create the embedding-bound hybrid collection and payload indexes."""
-    collection_name = collection_name_for(role_config)
+    collection_name = collection_name_for(role_config, kb_id)
     dimensions = role_config.embedding.dimensions
     assert dimensions is not None
 
@@ -294,10 +296,13 @@ async def delete_doc_points(
 
 def _build_search_filter(
     *,
+    kb_id: str | None = None,
     source_type: SourceType | None = None,
     doc_kind: DocKind | None = None,
 ) -> models.Filter | None:
     conditions: list[models.Condition] = []
+    if kb_id is not None:
+        conditions.append(models.FieldCondition(key="kb_id", match=models.MatchValue(value=kb_id)))
     if source_type is not None:
         conditions.append(
             models.FieldCondition(
@@ -339,6 +344,7 @@ async def hybrid_search(
     dense_top_k: int = 20,
     sparse_top_k: int = 20,
     limit: int = 10,
+    kb_id: str | None = None,
     source_type: SourceType | None = None,
     doc_kind: DocKind | None = None,
 ) -> HybridSearchResult:
@@ -349,7 +355,7 @@ async def hybrid_search(
       and Query 1 (top-1 dense Cosine score with `with_payload=False`) in one round-trip.
     - Empty sparse vector: falls back to a single dense query (`top_rrf_score = 0.0`).
     """
-    query_filter = _build_search_filter(source_type=source_type, doc_kind=doc_kind)
+    query_filter = _build_search_filter(kb_id=kb_id, source_type=source_type, doc_kind=doc_kind)
     dense_list = [float(v) for v in dense_vector]
     sparse_vec = build_sparse_vector(query_text)
 
@@ -373,6 +379,7 @@ async def hybrid_search(
                         ),
                     ],
                     query=models.FusionQuery(fusion=models.Fusion.RRF),
+                    filter=query_filter,
                     limit=limit,
                     with_payload=True,
                 ),

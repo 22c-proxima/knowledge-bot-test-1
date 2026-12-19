@@ -19,13 +19,21 @@ system-update: ## Обновить системные apt-пакеты devcontai
 
 COMPOSE = $(PYTHON) scripts/compose.py
 
-.PHONY: build up status logs sync check-index bot stop
+.PHONY: build up migrate test-isolation status logs sync check-index bot stop
 
 build: ## Собрать три прикладных сервиса с зафиксированными зависимостями
 	$(COMPOSE) build syncer indexer tg-bot
 
+migrate: ## Остановить приложения, сделать резервную копию и перенести БЗ без переиндексации
+	$(PYTHON) scripts/migrate.py
+
 up: ## Запустить хранилища, синхронизацию и индексатор, без Telegram
-	$(COMPOSE) up -d postgres qdrant syncer indexer
+	$(COMPOSE) up -d --wait postgres qdrant
+	$(MAKE) migrate
+	$(COMPOSE) up -d syncer indexer
+
+test-isolation: ## Проверить изоляцию на временных PostgreSQL/Qdrant без рабочих данных
+	$(PYTHON) scripts/test_isolation.py
 
 status: ## Показать состояние сервисов
 	$(COMPOSE) ps
@@ -40,6 +48,7 @@ check-index: ## Проверить поиск по корпусу Солнечн
 	$(COMPOSE) run --rm --no-deps --entrypoint python tg-bot -m tg_bot.check_index
 
 bot: ## Запустить Telegram-бота с текущими настройками публикации
+	$(MAKE) up
 	$(COMPOSE) up -d tg-bot
 
 stop: ## Остановить сервисы, сохранив данные в Docker-томах
