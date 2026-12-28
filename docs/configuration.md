@@ -78,9 +78,10 @@
 ### Google Drive (`sources.enabled[]`, `type: gdrive`)
 
 - `max_retries: 5` — повторные попытки источника при временной ошибке Drive.
-- `retry_base_delay_seconds: 1` — база существующего backoff с jitter.
+- `retry_base_delay_seconds: 1` — база backoff; API-режим добавляет jitter, публичный ограничивает ожидание 120 сек.
 - `max_markdown_bytes: 10485760` — ограничение обычных Markdown-файлов (10 MiB);
-  отдельный путь экспорта native Google Docs этим лимитом сейчас не ограничен.
+  для API-экспорта native Google Docs этот лимит пока не применяется. В публичном
+  режиме он ограничивает и обычные файлы, и HTML-экспорт Google Docs.
 
 Это настройки чтения источника, не ретраи генеративной модели. Набор retryable HTTP-кодов
 и ограничение backoff остаются частью реализации источника.
@@ -117,3 +118,10 @@ Compose передаёт только нужные переменные нужн
 
 Каталог `knowledge_bases`, `kb_id`/`source_id` источников и `telegram.bindings` описаны
 в [разделе изоляции БЗ](knowledge-bases.md). Настройки LLM/retrieval пока общие.
+
+## Анонимный Google Drive
+
+`auth_mode: public` не загружает credentials. Лимиты `public_timeout_s: 30`,
+`public_request_delay_seconds: 1`, `public_max_depth: 8`, `public_max_items: 500`,
+`public_max_listing_bytes: 5242880` применяются только к публичному режиму.
+Подробности и ограничения — [Google Drive](google-drive.md).

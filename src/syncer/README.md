@@ -6,7 +6,7 @@
 
 - `sources/local_md.py`: Markdown и поддерживаемые расширения кода из `root_dir`.
 - `sources/gdrive.py`: Google Docs, Markdown и поддерживаемые файлы кода; Service Account
-  или OAuth2 authorized-user credentials. Это не универсальный PDF/Office-парсер.
+  или OAuth2 authorized-user credentials; `auth_mode: public` — анонимные публичные папки. Это не универсальный PDF/Office-парсер.
 - `repository.py`: upsert, версии, revival/deletion и постановка задач.
 - `runner.py`: обход, сводки, согласование удалений; при ошибке перечисления оно пропускается.
 
@@ -19,8 +19,12 @@ Google credentials при необходимости лежат в `secrets/gdri
 
 `ignore_patterns` — собственные glob-правила, **не чтение `.gitignore`**. Не индексируйте
 корень репозитория с `.env`, Freehand и приватными исходниками, полагаясь только на Git.
-Для PoC используйте один local_md root: namespace корня в external_id пока отсутствует,
-так что одинаковые относительные пути нескольких корней могут конфликтовать.
+Для разных корней используйте разные `source_id`: идентичность — `(kb_id, type, source_id)`.
+Не перекрывайте корни разных БЗ без исключений; см. [несколько БЗ](../../docs/knowledge-bases.md).
 
 Настройки и пример Drive — в [config.example.yaml](../../config.example.yaml).
 Проверка в текущем пилоте выполнялась на local_md; внешние Drive-сценарии требуют отдельного теста.
+
+Публичный Drive использует ограниченный HTML-список без аккаунта и API-ключа.
+Он не является авторитетным инвентарём: автоматические удаления отключены.
+Ограничения, лимиты и настройка — [public Drive](../../docs/google-drive.md).

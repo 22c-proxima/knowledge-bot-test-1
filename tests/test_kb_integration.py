@@ -240,6 +240,63 @@ class DatabaseIsolationTests(unittest.IsolatedAsyncioTestCase):
                 async with self.pools["bot"].scoped("serbia").transaction() as conn:
                     await conn.execute(query)
 
+    async def test_public_drive_sync_keeps_existing_data_when_listing_fails(self):
+        from shared.contracts import GDriveSourceConfig
+        from syncer.runner import SyncerRunner
+        from syncer.sources.gdrive_public import (
+            PublicDriveError,
+            PublicGoogleDriveSource,
+            PublicResponse,
+        )
+
+        public = PublicGoogleDriveSource(
+            GDriveSourceConfig(
+                auth_mode="public",
+                kb_id="serbia",
+                source_id="public_test",
+                root_folder_ids=["root_A"],
+                public_request_delay_seconds=0,
+            )
+        )
+        public._inventory = AsyncMock(
+            return_value=[
+                (
+                    {"id": "public_file_A", "name": "Article.md", "mimeType": "text/markdown"},
+                    "Public",
+                )
+            ]
+        )
+        public._request_public = AsyncMock(
+            return_value=PublicResponse(
+                b"# Public article\nOnly public serbia", "application/octet-stream"
+            )
+        )
+        runner = SyncerRunner(SyncerRepository(self.pools["syncer"]), [public])
+        result = await runner.run_once()
+        self.assertEqual(result.total_errors, 0)
+        self.assertFalse(result.by_source_type["serbia/gdrive/public_test"].deletion_reconciled)
+        public._inventory = AsyncMock(side_effect=PublicDriveError("Incomplete public listing"))
+        self.assertEqual((await runner.run_once()).total_errors, 1)
+        public._inventory = AsyncMock(return_value=[])
+        self.assertEqual((await runner.run_once()).total_errors, 0)
+        async with self.pools["bot"].scoped("serbia").connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT is_deleted,raw_content FROM source_documents "
+                    "WHERE source_id='public_test'"
+                )
+            ).fetchone()
+            self.assertFalse(row["is_deleted"])
+            self.assertIn("Only public serbia", row["raw_content"])
+        async with self.pools["bot"].scoped("default").connection() as conn:
+            self.assertIsNone(
+                await (
+                    await conn.execute(
+                        "SELECT doc_id FROM source_documents WHERE source_id='public_test'"
+                    )
+                ).fetchone()
+            )
+
 
 @unittest.skipUnless(os.environ.get("TEST_QDRANT_URL"), "Use scripts/test_isolation.py")
 class VectorIsolationTests(unittest.IsolatedAsyncioTestCase):

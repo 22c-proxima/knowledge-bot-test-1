@@ -63,6 +63,7 @@ class AuditEventType(StrEnum):
 
 
 class GDriveAuthMode(StrEnum):
+    PUBLIC = "public"
     SERVICE_ACCOUNT = "service_account"
     OAUTH2 = "oauth2"
 
@@ -336,7 +337,7 @@ class LocalMarkdownSourceConfig(BaseModel):
 
 
 class GDriveSourceConfig(BaseModel):
-    """Configuration for GoogleDriveSource supporting BOTH Service Account & OAuth2."""
+    """Configuration for authenticated or anonymous public Google Drive sources."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -351,6 +352,11 @@ class GDriveSourceConfig(BaseModel):
     max_retries: int = Field(default=5, ge=0)
     retry_base_delay_seconds: float = Field(default=1.0, gt=0)
     max_markdown_bytes: int = Field(default=10485760, ge=1024)
+    public_timeout_s: float = Field(default=30.0, gt=0)
+    public_request_delay_seconds: float = Field(default=1.0, ge=0)
+    public_max_depth: int = Field(default=8, ge=0, le=32)
+    public_max_items: int = Field(default=500, ge=1)
+    public_max_listing_bytes: int = Field(default=5242880, ge=1024)
 
 
 SourceConfig = Annotated[

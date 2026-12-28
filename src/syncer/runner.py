@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from shared.config import SourcesConfig
 from shared.contracts import (
+    GDriveAuthMode,
     GDriveSourceConfig,
     KnowledgeSource,
     LocalMarkdownSourceConfig,
@@ -18,6 +19,7 @@ from shared.contracts import (
 from shared.logging import get_logger
 from syncer.repository import SyncerRepository
 from syncer.sources.gdrive import GoogleDriveSource
+from syncer.sources.gdrive_public import PublicGoogleDriveSource
 from syncer.sources.local_md import LocalMarkdownSource
 
 logger = get_logger(__name__)
@@ -67,8 +69,13 @@ def build_sources(sources_config: SourcesConfig) -> list[KnowledgeSource]:
                 )
             )
         elif isinstance(source_cfg, GDriveSourceConfig):
+            source_class = (
+                PublicGoogleDriveSource
+                if source_cfg.auth_mode == GDriveAuthMode.PUBLIC
+                else GoogleDriveSource
+            )
             sources.append(
-                GoogleDriveSource(
+                source_class(
                     source_cfg,
                     code_extensions=sources_config.code_extensions,
                     max_code_bytes=sources_config.max_code_bytes,
@@ -166,7 +173,10 @@ class SyncerRunner:
 
             # Reconcile deletions ONLY when every source of this `source_type` completed
             # listing cleanly so transient outages never wipe active documents.
-            if not listing_failed and stats.errors == 0:
+            can_reconcile = all(
+                getattr(source, "supports_deletion_reconciliation", True) for source in type_sources
+            )
+            if not listing_failed and stats.errors == 0 and can_reconcile:
                 try:
                     deleted = await repository.mark_deleted_missing(
                         source_type,
@@ -197,6 +207,7 @@ class SyncerRunner:
                     "deleted": stats.deleted,
                     "errors": stats.errors,
                     "deletion_reconciled": stats.deletion_reconciled,
+                    "deletion_reconciliation_supported": can_reconcile,
                 },
             )
 

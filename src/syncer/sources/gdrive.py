@@ -176,6 +176,8 @@ class GoogleDriveSource:
         return SourceType.GDRIVE
 
     def _load_credentials(self) -> BaseGoogleCredentials:
+        if self._config.auth_mode == GDriveAuthMode.PUBLIC:
+            raise ValueError("Use PublicGoogleDriveSource for anonymous access")
         info = _load_json_payload_from_env(self._config.credentials_env)
 
         if self._config.auth_mode == GDriveAuthMode.SERVICE_ACCOUNT:
