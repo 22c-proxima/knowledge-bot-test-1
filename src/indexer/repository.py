@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 from shared.contracts import DocKind, IndexJob, JobStatus, SectionRecord, SourceType
@@ -166,6 +167,7 @@ class IndexerRepository:
                     sec.content,
                     sec.code_summary,
                     sec.token_count,
+                    Jsonb(sec.attribution.model_dump()) if sec.attribution else None,
                 )
                 for sec in sections
             ]
@@ -181,9 +183,10 @@ class IndexerRepository:
                     section_url,
                     content,
                     code_summary,
-                    token_count
+                    token_count,
+                    attribution
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 params,
             )

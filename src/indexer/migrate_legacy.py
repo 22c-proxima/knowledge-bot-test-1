@@ -16,7 +16,7 @@ import json
 from qdrant_client import AsyncQdrantClient, models
 
 from shared.config import load_config
-from shared.contracts import RoleModelConfig
+from shared.contracts import ChunkPayload, RoleModelConfig
 from shared.qdrant_schema import create_qdrant_client, ensure_collection
 
 
@@ -31,9 +31,41 @@ async def migrate_legacy_vectors(
     if not await client.collection_exists(source):
         count = (await client.count(destination, exact=True)).count
         if count:
-            raise RuntimeError(
-                "Legacy source missing but destination is not empty; inspect manually"
-            )
+            info = await client.get_collection(destination)
+            vectors = info.config.params.vectors
+            dense = vectors.get("dense") if isinstance(vectors, dict) else None
+            sparse = info.config.params.sparse_vectors or {}
+            if (
+                dense is None
+                or dense.size != role_config.embedding.dimensions
+                or dense.distance != models.Distance.COSINE
+                or "sparse" not in sparse
+                or sparse["sparse"].modifier != models.Modifier.IDF
+            ):
+                raise RuntimeError("Existing scoped destination has incompatible vector schema")
+            offset, verified = None, 0
+            while True:
+                records, offset = await client.scroll(
+                    destination, limit=128, offset=offset, with_payload=True, with_vectors=False
+                )
+                for record in records:
+                    payload = record.payload or {}
+                    if payload.get("kb_id") != "default" or not payload.get("source_id"):
+                        raise RuntimeError(
+                            "Existing destination is not an explicitly scoped default index"
+                        )
+                    ChunkPayload.model_validate(payload)
+                    verified += 1
+                if offset is None:
+                    break
+            if verified != count or (await client.count(destination, exact=True)).count != count:
+                raise RuntimeError("Existing destination changed during verification")
+            return {
+                "source": source,
+                "destination": destination,
+                "points": count,
+                "existing_scoped_index": True,
+            }
         return {"source": source, "destination": destination, "points": 0}
 
     source_info = await client.get_collection(source)

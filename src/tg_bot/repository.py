@@ -24,6 +24,7 @@ from shared.contracts import (
     DocKind,
     PendingQuestion,
     PendingQuestionStatus,
+    SourceAttribution,
 )
 from shared.db import DatabasePool
 
@@ -51,6 +52,7 @@ class ParentSectionRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kb_id: str = "default"
+    attribution: SourceAttribution | None = None
     section_id: UUID
     doc_id: str
     doc_version: int
@@ -159,6 +161,7 @@ class BotRepository:
         sql = """
             SELECT
                 s.kb_id,
+                s.attribution,
                 s.section_id,
                 s.doc_id,
                 s.doc_version,

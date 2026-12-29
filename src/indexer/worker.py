@@ -17,7 +17,7 @@ from indexer.cleaner import clean_document
 from indexer.repository import IndexerRepository, SourceDocumentRecord
 from indexer.summarizer import CodeSummarizer
 from shared.config import IndexerConfig
-from shared.contracts import DocKind, IndexJob, JobType, RoleModelConfig
+from shared.contracts import DocKind, IndexJob, JobType, RoleModelConfig, SourceAttribution
 from shared.llm import LLMClient
 from shared.logging import get_logger
 from shared.qdrant_schema import (
@@ -301,9 +301,23 @@ class IndexerWorker:
             code_summary=code_summary,
         )
 
-        sections = [sec.model_copy(update={"kb_id": self.kb_id}) for sec in chunk_result.sections]
+        attribution = (
+            SourceAttribution.model_validate(doc.metadata["attribution"])
+            if doc.metadata.get("attribution")
+            else None
+        )
+        section_updates = {"kb_id": self.kb_id, "attribution": attribution}
+        if attribution:
+            section_updates["section_url"] = attribution.revision_url
+        sections = [sec.model_copy(update=section_updates) for sec in chunk_result.sections]
         chunks = [
-            chunk.model_copy(update={"kb_id": self.kb_id, "source_id": doc.source_id})
+            chunk.model_copy(
+                update={
+                    "kb_id": self.kb_id,
+                    "source_id": doc.source_id,
+                    **({"section_url": attribution.revision_url} if attribution else {}),
+                }
+            )
             for chunk in chunk_result.chunks
         ]
 

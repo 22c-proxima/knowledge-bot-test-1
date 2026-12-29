@@ -24,6 +24,7 @@ syncer = [
     "google-auth-httplib2>=0.2.0",
     "beautifulsoup4>=4.13.0",
     "markdownify>=1.1.0",
+    "mwparserfromhell>=0.7.2",
 ]
 indexer = [
     "qdrant-client>=1.20.0",

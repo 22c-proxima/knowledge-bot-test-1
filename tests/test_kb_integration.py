@@ -297,6 +297,75 @@ class DatabaseIsolationTests(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()
             )
 
+    async def test_mediawiki_attribution_is_pinned_until_index_commit(self):
+        from shared.contracts import MediaWikiSourceConfig, SourceAttribution
+        from syncer.sources.mediawiki import MediaWikiSource
+        from tg_bot.formatter import format_sources_block
+        from tg_bot.rag import build_citations
+
+        source = MediaWikiSource(
+            MediaWikiSourceConfig(
+                kb_id="serbia",
+                source_id="wiki_test",
+                api_url="https://wiki.example/wiki/api.php",
+                expected_license="CC-BY-SA-3.0",
+                license_url="https://creativecommons.org/licenses/by-sa/3.0/",
+            )
+        )
+        page = {"pageid": 123, "title": "Concept", "fullurl": "https://wiki.example/wiki/Concept"}
+
+        def document(revid, text):
+            return source._document(
+                page, {"revid": revid, "timestamp": "2026-01-01T00:00:00Z", "content": text}, "ru"
+            )
+
+        doc1, doc2 = document(10, "First revision"), document(11, "Second revision")
+        sync = SyncerRepository(self.pools["syncer"], kb_id="serbia")
+        indexer = IndexerRepository(self.pools["indexer"], kb_id="serbia")
+        await sync.upsert_document(doc1)
+        first = SectionRecord(
+            kb_id="serbia",
+            section_id=uuid4(),
+            doc_id=doc1.doc_id,
+            doc_version=1,
+            section_order=0,
+            content=doc1.raw_content,
+            token_count=3,
+            attribution=SourceAttribution.model_validate(doc1.metadata["attribution"]),
+        )
+        await indexer.replace_version_sections(doc_id=doc1.doc_id, doc_version=1, sections=[first])
+        await indexer.commit_indexed_version(doc_id=doc1.doc_id, doc_version=1)
+        await sync.upsert_document(doc2)
+        # Source metadata has revision 11, but visible text still belongs to revision 10.
+        rows = await self.serbia.fetch_parent_sections([first.section_id])
+        self.assertEqual(rows[0].content, "First revision")
+        self.assertIn("oldid=10", rows[0].attribution.revision_url)
+        second = first.model_copy(
+            update={
+                "section_id": uuid4(),
+                "doc_version": 2,
+                "content": doc2.raw_content,
+                "attribution": SourceAttribution.model_validate(doc2.metadata["attribution"]),
+            }
+        )
+        await indexer.replace_version_sections(doc_id=doc2.doc_id, doc_version=2, sections=[second])
+        await indexer.commit_indexed_version(doc_id=doc2.doc_id, doc_version=2)
+        self.assertEqual(await self.serbia.fetch_parent_sections([first.section_id]), [])
+        rag = RAGPipeline(
+            kb_id="serbia",
+            qdrant=MagicMock(),
+            collection_name="unused",
+            llm=MagicMock(),
+            repository=self.serbia,
+            retrieval_config=RetrievalConfig(),
+        )
+        contexts = await rag.fetch_contexts_by_section_ids([second.section_id])
+        html = format_sources_block(build_citations(contexts))
+        self.assertIn("CC-BY-SA-3.0", html)
+        self.assertIn("oldid=11", html)
+        self.assertIn("авторы и история", html)
+        self.assertEqual(await self.default.fetch_parent_sections([second.section_id]), [])
+
 
 @unittest.skipUnless(os.environ.get("TEST_QDRANT_URL"), "Use scripts/test_isolation.py")
 class VectorIsolationTests(unittest.IsolatedAsyncioTestCase):
@@ -436,4 +505,37 @@ class VectorIsolationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             for pool in pools.values():
                 await pool.close()
+            await client.close()
+
+    async def test_adopt_existing_scoped_model_index_without_legacy_copy(self):
+        client = AsyncQdrantClient(url=os.environ["TEST_QDRANT_URL"])
+        role = role_config()
+        role = role.model_copy(
+            update={"embedding": role.embedding.model_copy(update={"model": "scoped-only"})}
+        )
+        try:
+            collection = await ensure_collection(client, role, kb_id="default")
+            payload = ChunkPayload(
+                kb_id="default",
+                source_id="default",
+                doc_id="local_md:scoped.md",
+                doc_version=1,
+                section_id=uuid4(),
+                source_type=SourceType.LOCAL_MD,
+                doc_kind=DocKind.MARKDOWN,
+                title="Scoped",
+                breadcrumb="Scoped",
+                chunk_index=0,
+                chunk_text="Existing",
+            )
+            point = build_chunk_point(payload, [1.0, 0.0])
+            await client.upsert(collection, points=[point], wait=True)
+            result = await migrate_legacy_vectors(client, role)
+            self.assertTrue(result["existing_scoped_index"])
+            self.assertEqual(result["points"], 1)
+            point.payload["kb_id"] = "serbia"
+            await client.upsert(collection, points=[point], wait=True)
+            with self.assertRaises(RuntimeError):
+                await migrate_legacy_vectors(client, role)
+        finally:
             await client.close()

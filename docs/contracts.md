@@ -825,3 +825,16 @@ The v1.0 DDL remains the historical baseline. Migration 003 adds KB-scoped colum
 RLS policies, source identity and composite foreign keys; see [knowledge-bases.md](knowledge-bases.md).
 Per-KB collections, chat/topic bindings and scoped bot state supersede the earlier single-root assumption. See [current-state.md](current-state.md) for the
 implemented guarantees and gaps; a baseline requirement is not evidence of its fulfillment.
+
+## MediaWiki source addendum
+
+`MediaWikiSourceConfig` (`type=web`, `adapter=mediawiki`) emits `SourceType.WEB`
+documents, scoped by KB/source and identified by MediaWiki page ID. The source
+checks robots and an explicitly configured license, collects a complete bounded
+namespace-0 inventory, and requests pinned revision IDs in batches. No external
+link crawling, browser rendering or media fetching is performed.
+
+Migration 004 adds optional `doc_sections.attribution`. `SourceAttribution` is staged
+with the same section version and propagates through parent expansion, contexts and
+citations. Source metadata alone is not used to attribute older indexed text.
+Details and known extraction limits: [MediaWiki](mediawiki.md).

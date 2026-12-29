@@ -137,7 +137,9 @@ def main() -> int:
     if not dump.stat().st_size:
         raise RuntimeError("Empty backup; refusing to migrate")
     print(f"Backup saved: {backup.relative_to(ROOT)}", flush=True)
-    psql((ROOT / "migrations/003_knowledge_bases.sql").read_text())
+    for migration in sorted((ROOT / "migrations").glob("[0-9][0-9][0-9]_*.sql")):
+        if migration.name >= "003_":
+            psql(migration.read_text())
     psql(catalog_sql(catalog))
     names = {
         "source": validated.llm.qdrant_collection_name(),
@@ -166,10 +168,17 @@ def main() -> int:
         if any(result.get(key) != names[key] for key in names):
             raise RuntimeError("Vector migration returned unexpected collection names")
         psql(marker_sql(**names, write=True))
-        print(
-            f"Legacy vectors copied and verified: {result['points']}; original retained.",
-            flush=True,
-        )
+        if result.get("existing_scoped_index"):
+            print(
+                f"Existing scoped vectors verified: {result['points']}; "
+                "legacy source absent, nothing copied.",
+                flush=True,
+            )
+        else:
+            print(
+                f"Legacy vectors copied and verified: {result['points']}; original retained.",
+                flush=True,
+            )
     print("Migrations complete. Applications remain stopped; start with make up / make bot.")
     return 0
 

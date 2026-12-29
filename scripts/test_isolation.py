@@ -130,6 +130,8 @@ def main() -> None:
         )
         sql((ROOT / "migrations/003_knowledge_bases.sql").read_text())
         sql((ROOT / "migrations/003_knowledge_bases.sql").read_text())
+        sql((ROOT / "migrations/004_section_attribution.sql").read_text())
+        sql((ROOT / "migrations/004_section_attribution.sql").read_text())
         sql("INSERT INTO knowledge_bases(kb_id,title) VALUES ('serbia','Serbia');")
         docker(
             "run",

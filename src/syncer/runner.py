@@ -14,6 +14,7 @@ from shared.contracts import (
     GDriveSourceConfig,
     KnowledgeSource,
     LocalMarkdownSourceConfig,
+    MediaWikiSourceConfig,
     SourceType,
 )
 from shared.logging import get_logger
@@ -21,6 +22,7 @@ from syncer.repository import SyncerRepository
 from syncer.sources.gdrive import GoogleDriveSource
 from syncer.sources.gdrive_public import PublicGoogleDriveSource
 from syncer.sources.local_md import LocalMarkdownSource
+from syncer.sources.mediawiki import MediaWikiSource
 
 logger = get_logger(__name__)
 
@@ -81,6 +83,8 @@ def build_sources(sources_config: SourcesConfig) -> list[KnowledgeSource]:
                     max_code_bytes=sources_config.max_code_bytes,
                 )
             )
+        elif isinstance(source_cfg, MediaWikiSourceConfig):
+            sources.append(MediaWikiSource(source_cfg))
         else:
             raise TypeError(f"Unsupported source configuration: {source_cfg!r}")
     return sources

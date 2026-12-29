@@ -125,3 +125,9 @@ Compose передаёт только нужные переменные нужн
 `public_request_delay_seconds: 1`, `public_max_depth: 8`, `public_max_items: 500`,
 `public_max_listing_bytes: 5242880` применяются только к публичному режиму.
 Подробности и ограничения — [Google Drive](google-drive.md).
+
+## MediaWiki
+
+`type: web`, `adapter: mediawiki` — публичный MediaWiki API, не универсальный crawler.
+Параметры, кэш и разрешения — [MediaWiki](mediawiki.md). Миграция 004 добавляет
+атрибуцию к версиям разделов; старые корпуса переиндексировать не требуется.

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from qdrant_client import AsyncQdrantClient
 
 from shared.config import RetrievalConfig
-from shared.contracts import HybridSearchResult, RetrievedContext
+from shared.contracts import HybridSearchResult, RetrievedContext, SourceAttribution
 from shared.llm import LLMClient, LLMUsage
 from shared.logging import get_logger
 from shared.qdrant_schema import hybrid_search
@@ -44,6 +44,7 @@ class Citation(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kb_id: str = "default"
+    attribution: SourceAttribution | None = None
     doc_id: str
     section_id: UUID
     title: str
@@ -132,6 +133,7 @@ def _trim_contexts_to_budget(
                 selected.append(
                     RetrievedContext(
                         kb_id=sec.kb_id,
+                        attribution=sec.attribution,
                         doc_id=sec.doc_id,
                         section_id=sec.section_id,
                         title=sec.title,
@@ -149,6 +151,7 @@ def _trim_contexts_to_budget(
         selected.append(
             RetrievedContext(
                 kb_id=sec.kb_id,
+                attribution=sec.attribution,
                 doc_id=sec.doc_id,
                 section_id=sec.section_id,
                 title=sec.title,
@@ -178,6 +181,7 @@ def build_citations(contexts: Sequence[RetrievedContext]) -> list[Citation]:
         citations.append(
             Citation(
                 kb_id=ctx.kb_id,
+                attribution=ctx.attribution,
                 doc_id=ctx.doc_id,
                 section_id=ctx.section_id,
                 title=ctx.title,

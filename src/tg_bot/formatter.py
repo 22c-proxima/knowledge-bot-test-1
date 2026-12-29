@@ -126,6 +126,9 @@ def format_sources_block(citations: Sequence[Citation]) -> str:
     seen: set[tuple[str, tuple[str, ...], str | None]] = set()
     lines: list[str] = ["<b>Источники:</b>"]
 
+    changes = {citation.attribution.changes for citation in citations if citation.attribution}
+    common_changes = next(iter(changes)) if len(changes) == 1 else None
+    attributed: set[str] = set()
     for citation in citations:
         url = citation.url if is_safe_http_url(citation.url) else None
         heading_tuple = tuple(h.strip() for h in citation.heading_path if h.strip())
@@ -147,6 +150,23 @@ def format_sources_block(citations: Sequence[Citation]) -> str:
         else:
             lines.append(f"• {doc_part}")
 
+        attr = citation.attribution
+        if attr is not None and citation.doc_id not in attributed:
+            attributed.add(citation.doc_id)
+            label = escape_html(attr.license_name)
+            if is_safe_http_url(attr.license_url):
+                label = f'<a href="{escape_html(attr.license_url)}">{label}</a>'
+            parts = [label]
+            if is_safe_http_url(attr.attribution_url):
+                parts.append(f'<a href="{escape_html(attr.attribution_url)}">авторы и история</a>')
+            if citation.url != attr.revision_url and is_safe_http_url(attr.revision_url):
+                parts.append(f'<a href="{escape_html(attr.revision_url)}">версия</a>')
+            if attr.changes and not common_changes:
+                parts.append(escape_html(attr.changes))
+            lines.append("  ↳ " + " · ".join(parts))
+
+    if common_changes and attributed:
+        lines.append("Примечание к лицензированным источникам: " + escape_html(common_changes))
     return "\n".join(lines) if len(lines) > 1 else ""
 
 

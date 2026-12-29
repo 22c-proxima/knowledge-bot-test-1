@@ -131,6 +131,20 @@ sources:
       ignore_patterns: null              # Optional glob list overriding DEFAULT_IGNORE_PATTERNS
       max_markdown_bytes: 10485760       # 10 MiB default cap per Markdown file
 
+    # Public MediaWiki API (not a generic website crawler; add rationality to knowledge_bases first)
+    # - type: web
+    #   adapter: mediawiki
+    #   kb_id: rationality
+    #   source_id: lesswrong_wiki
+    #   api_url: "https://lesswrong.ru/wiki/api.php"
+    #   expected_license: "CC-BY-SA-3.0"
+    #   license_url: "https://creativecommons.org/licenses/by-sa/3.0/deed.ru"
+    #   request_interval_seconds: 10
+    #   min_sync_interval_seconds: 86400
+    #   batch_size: 20
+    #   max_pages: 500
+    #   excluded_titles: ["Светское солнцестояние"]
+
     # Google Drive — Public folders, no account/key/cookies (unofficial HTML listing)
     # - type: gdrive
     #   kb_id: serbia

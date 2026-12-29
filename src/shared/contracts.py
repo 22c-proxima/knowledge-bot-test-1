@@ -119,12 +119,24 @@ class KnowledgeSource(Protocol):
     async def healthcheck(self) -> bool: ...
 
 
+class SourceAttribution(BaseModel):
+    """Version-pinned attribution carried with indexed parent sections."""
+
+    model_config = ConfigDict(frozen=True)
+    license_name: str = Field(min_length=1, max_length=160)
+    license_url: str = Field(min_length=1, max_length=2048)
+    attribution_url: str = Field(min_length=1, max_length=2048)
+    revision_url: str = Field(min_length=1, max_length=2048)
+    changes: str | None = Field(default=None, max_length=500)
+
+
 class SectionRecord(BaseModel):
     """Parent section stored in PostgreSQL doc_sections."""
 
     model_config = ConfigDict(frozen=True)
 
     kb_id: str = "default"
+    attribution: SourceAttribution | None = None
 
     section_id: UUID
     doc_id: str
@@ -211,6 +223,7 @@ class RetrievedContext(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kb_id: str = "default"
+    attribution: SourceAttribution | None = None
 
     doc_id: str
     section_id: UUID
@@ -359,7 +372,58 @@ class GDriveSourceConfig(BaseModel):
     public_max_listing_bytes: int = Field(default=5242880, ge=1024)
 
 
+class MediaWikiSourceConfig(BaseModel):
+    """Public MediaWiki API; fixed revisions, main namespace, no generic crawler."""
+
+    model_config = ConfigDict(frozen=True)
+    type: Literal["web"] = "web"
+    adapter: Literal["mediawiki"] = "mediawiki"
+    kb_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    source_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    api_url: str
+    expected_license: str = Field(min_length=1)
+    license_url: str
+    excluded_titles: list[str] = Field(default_factory=list)
+    request_interval_seconds: float = Field(default=10.0, ge=0)
+    min_sync_interval_seconds: float = Field(default=86400.0, ge=0)
+    request_timeout_s: float = Field(default=30.0, gt=0)
+    max_retries: int = Field(default=3, ge=0, le=10)
+    retry_base_delay_seconds: float = Field(default=2.0, ge=0)
+    maxlag_seconds: int = Field(default=5, ge=1)
+    batch_size: int = Field(default=20, ge=1, le=50)
+    max_pages: int = Field(default=500, ge=1)
+    max_response_bytes: int = Field(default=8388608, ge=1024)
+    max_article_bytes: int = Field(default=1048576, ge=1024)
+
+    @model_validator(mode="after")
+    def validate_endpoint(self):
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(self.api_url)
+        try:
+            valid = (
+                parsed.scheme == "https"
+                and bool(parsed.hostname)
+                and parsed.port in (None, 443)
+                and not parsed.username
+                and not parsed.password
+                and not parsed.query
+                and not parsed.fragment
+                and parsed.path.endswith("/api.php")
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError(
+                "MediaWiki requires a public HTTPS api.php URL without credentials/query"
+            )
+        license_url = urlsplit(self.license_url)
+        if license_url.scheme != "https" or not license_url.hostname:
+            raise ValueError("A verified HTTPS license URL is required")
+        return self
+
+
 SourceConfig = Annotated[
-    LocalMarkdownSourceConfig | GDriveSourceConfig,
+    LocalMarkdownSourceConfig | GDriveSourceConfig | MediaWikiSourceConfig,
     Field(discriminator="type"),
 ]

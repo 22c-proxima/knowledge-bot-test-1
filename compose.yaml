@@ -16,6 +16,7 @@ services:
       - ./migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
       - ./migrations/002_roles_and_grants.sh:/docker-entrypoint-initdb.d/002_roles_and_grants.sh:ro
       - ./migrations/003_knowledge_bases.sql:/docker-entrypoint-initdb.d/003_knowledge_bases.sql:ro
+      - ./migrations/004_section_attribution.sql:/docker-entrypoint-initdb.d/004_section_attribution.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
